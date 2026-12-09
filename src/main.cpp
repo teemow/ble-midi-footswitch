@@ -199,6 +199,23 @@ void setupHTTP();
 void startConfigPortal();
 void maybeSetupWiFi(bool startPortal);
 
+// Ask every central on an unencrypted link to pair (an SMP Security Request).
+// A central that is already bonded just re-encrypts with its stored keys; a new
+// one pairs once (iOS shows a one-time "Bluetooth Pairing Request"). Nothing in
+// the BLE-MIDI service demands encryption, so a central that declines still
+// gets MIDI, it just won't be reconnected by iOS at power-on.
+static void requestPairing() {
+  NimBLEServer *server = NimBLEDevice::getServer();
+  if (server == nullptr) {
+    return;
+  }
+  for (uint16_t handle : server->getPeerDevices()) {
+    if (!server->getPeerIDInfo(handle).isEncrypted()) {
+      NimBLEDevice::startSecurity(handle);
+    }
+  }
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -235,9 +252,20 @@ void setup() {
   // cannot support it. MIDI.begin() above already ran BLEDevice::init().
   NimBLEDevice::setMTU(247);
 
+  // Bond with the central, so it brings the footswitch back by itself after a
+  // power-on. iOS/iPadOS 16+ reconnects a BLE-MIDI peripheral at power-on only
+  // if it is paired; an unpaired one stays "Not Connected" (AUM's Bluetooth
+  // MIDI list) until someone taps it. Just Works: the footswitch has no screen
+  // or keypad to show or enter a code. Bonds persist in NVS across power-offs
+  // and OTA updates (CONFIG_BT_NIMBLE_NVS_PERSIST).
+  NimBLEDevice::setSecurityAuth(true /* bond */, false /* MITM */, true /* SC */);
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
+
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
     isConnected = true;
+    // First, before the LED/matrix delays below hold up the BLE host task.
+    requestPairing();
     
     drawSmile();
     blinkLEDBlue(50);
