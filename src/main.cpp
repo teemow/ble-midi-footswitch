@@ -26,6 +26,9 @@
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
 
+// Recent BLE link events for GET /ble (see include/ble_events.h).
+#include "ble_events.h"
+
 // LED pins (red, red, green, green, blue, blue)
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
@@ -251,6 +254,7 @@ void setup() {
   // 247 covers any single SL-2 DT1 frame; the central negotiates down if it
   // cannot support it. MIDI.begin() above already ran BLEDevice::init().
   NimBLEDevice::setMTU(247);
+  bleevents::begin();
 
   // Bond with the central, so it brings the footswitch back by itself after a
   // power-on. iOS/iPadOS 16+ reconnects a BLE-MIDI peripheral at power-on only
@@ -490,7 +494,9 @@ void setupOTA() {
 // The mcp-midi-controller compiles a song's scene into the on-device schema
 // (see data/scenes/README.md) and pushes it here. Endpoints:
 //
-//   GET    /            -> plain-text status (scene count + names)
+//   GET    /            -> plain-text status (BLE links and bonds, scene count + names)
+//   GET    /ble         -> plain-text BLE report: uptime, reset reason, bonded
+//                          addresses and the recent link events
 //   GET    /scenes      -> JSON array of {id,name,bank,events} currently loaded
 //   POST   /scenes      -> body is one compiled scene JSON; stored + hot-reloaded
 //                          (?id=<stem> overrides the filename, else the body "id")
@@ -574,6 +580,9 @@ void handleHttpDeleteScene() {
 
 void setupHTTP() {
   httpServer.on("/", HTTP_GET, handleHttpRoot);
+  httpServer.on("/ble", HTTP_GET, []() {
+    httpServer.send(200, "text/plain", bleevents::report());
+  });
   httpServer.on("/scenes", HTTP_GET, handleHttpListScenes);
   httpServer.on("/scenes", HTTP_POST, handleHttpPostScene);
   httpServer.on("/scenes", HTTP_DELETE, handleHttpDeleteScene);
