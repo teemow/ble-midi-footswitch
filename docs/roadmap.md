@@ -31,7 +31,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
 - Added **WiFi + OTA** that coexist with BLE-MIDI:
   - Best-effort STA connect on boot using saved credentials (8 s timeout); if it
     fails, the device continues **BLE-only** (the live path is never blocked).
-  - **Captive portal** (AP `THREE` / `THR33!!!`, via WiFiManager) only when
+  - **Captive portal** (AP `THREE`, via WiFiManager) only when
     **SW0 (bank-up, GPIO16) is held at boot** — so it never hangs in AP mode
     during a gig.
   - **ArduinoOTA** (mDNS `three.local`, password-protected). Build/flash OTA with
@@ -222,5 +222,5 @@ pio run -e ota -t upload
 pio run -e lolin32 -t uploadfs
 
 # First-time / re-provision WiFi: hold SW0 (bank-up) while powering on,
-# then join AP "THREE" (pass THR33!!!) and pick your network.
+# then join AP "THREE" (passphrase: THREEFOOT_AP_PASSWORD) and pick your network.
 ```

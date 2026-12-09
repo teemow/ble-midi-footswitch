@@ -8,7 +8,8 @@
 // Multi-network roaming: the footswitch travels between fixed locations (home,
 // Moritz's practice room, ...). WiFiMulti scans on boot and joins the strongest
 // reachable known AP, so the same firmware works at every location with no
-// reconfiguration. Credentials live in include/secrets.h (gitignored).
+// reconfiguration. Credentials come from the environment at build time
+// (scripts/secrets_from_env.py), never from a file.
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
@@ -41,18 +42,15 @@ BLEMIDI_CREATE_INSTANCE("ThreeFoot", MIDI);
 #endif
 
 // --- WiFi / OTA configuration ---------------------------------------------
-// Passwords are kept out of this public repo: copy include/secrets.h.example to
-// include/secrets.h (gitignored) and set them there. The fallback defaults
-// below keep the build working without it; change them before exposing the
-// device on a network you do not control.
-#if __has_include("secrets.h")
-#include "secrets.h"
-#endif
+// Passwords are kept out of this public repo: scripts/secrets_from_env.py
+// defines them from THREEFOOT_* environment variables at build time. The
+// placeholders below only keep a build without them compiling; that build is
+// never uploaded.
 #ifndef OTA_PASSWORD
-#define OTA_PASSWORD "changeme-ota"   // OTA upload auth (override in secrets.h)
+#define OTA_PASSWORD "changeme-ota"   // OTA upload auth (THREEFOOT_OTA_PASSWORD)
 #endif
 #ifndef AP_PASSWORD
-#define AP_PASSWORD "changeme-ap"     // captive portal passphrase (override in secrets.h)
+#define AP_PASSWORD "changeme-ap"     // captive portal passphrase (THREEFOOT_AP_PASSWORD)
 #endif
 
 static const char *OTA_HOSTNAME = "three";      // -> three.local for espota
@@ -60,9 +58,9 @@ static const char *AP_SSID = "THREE";            // captive portal SSID
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 8000;
 
 // Known networks the footswitch should roam between (home, practice room, ...).
-// Defined in include/secrets.h via the WIFI_NET(ssid, pass) X-macro so real
-// SSIDs/passwords stay out of this public repo. Empty if secrets.h is absent —
-// the device then relies on a captive-portal credential / the portal itself.
+// Defined at build time from THREEFOOT_WIFI_NETWORKS as a WIFI_NET(ssid, pass)
+// X-macro, so real SSIDs/passwords stay out of this public repo. Empty without
+// it: the device then relies on a captive-portal credential / the portal itself.
 struct WifiNetwork { const char *ssid; const char *pass; };
 static const WifiNetwork kWifiNetworks[] = {
 #ifdef WIFI_NETWORKS
@@ -403,7 +401,7 @@ void maybeSetupWiFi(bool startPortal) {
 
   drawChar('w');
 
-  // 1. Known networks from secrets.h (home, practice room, ...). WiFiMulti
+  // 1. Known networks from the build (home, practice room, ...). WiFiMulti
   //    scans and joins the strongest reachable one, so the same firmware roams
   //    between locations with no reconfiguration.
   bool connected = false;
@@ -415,7 +413,7 @@ void maybeSetupWiFi(bool startPortal) {
   }
 
   // 2. Fall back to a credential saved by an earlier captive-portal run (an
-  //    ad-hoc network that is not baked into secrets.h).
+  //    ad-hoc network that is not baked into the build).
   if (!connected) {
     WiFi.begin();
     unsigned long start = millis();
