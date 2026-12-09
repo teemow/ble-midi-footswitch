@@ -197,21 +197,23 @@ void setupHTTP();
 void startConfigPortal();
 void maybeSetupWiFi(bool startPortal);
 
-// Ask every central on an unencrypted link to pair (an SMP Security Request).
-// A central that is already bonded just re-encrypts with its stored keys; a new
-// one pairs once (iOS shows a one-time "Bluetooth Pairing Request"). Nothing in
-// the BLE-MIDI service demands encryption, so a central that declines still
-// gets MIDI, it just won't be reconnected by iOS at power-on.
-static void requestPairing() {
+// One status line for the HTTP root: how many centrals are connected, how many
+// of those links are encrypted, and how many bonds NVS holds. A bond that
+// survives a power-off shows up here after the reboot, before any central
+// reconnects.
+static String bleStatus() {
+  size_t connected = 0, encrypted = 0;
   NimBLEServer *server = NimBLEDevice::getServer();
-  if (server == nullptr) {
-    return;
-  }
-  for (uint16_t handle : server->getPeerDevices()) {
-    if (!server->getPeerIDInfo(handle).isEncrypted()) {
-      NimBLEDevice::startSecurity(handle);
+  if (server != nullptr) {
+    for (uint16_t handle : server->getPeerDevices()) {
+      connected++;
+      if (server->getPeerIDInfo(handle).isEncrypted()) {
+        encrypted++;
+      }
     }
   }
+  return "ble: " + String(connected) + " connected, " + String(encrypted) +
+         " encrypted, " + String(NimBLEDevice::getNumBonds()) + " bonded\n";
 }
 
 void setup() {
@@ -252,18 +254,19 @@ void setup() {
 
   // Bond with the central, so it brings the footswitch back by itself after a
   // power-on. iOS/iPadOS 16+ reconnects a BLE-MIDI peripheral at power-on only
-  // if it is paired; an unpaired one stays "Not Connected" (AUM's Bluetooth
-  // MIDI list) until someone taps it. Just Works: the footswitch has no screen
-  // or keypad to show or enter a code. Bonds persist in NVS across power-offs
-  // and OTA updates (CONFIG_BT_NIMBLE_NVS_PERSIST).
+  // if it "supports pairing": the MIDI characteristic needs an encrypted link
+  // (lib/BLE-MIDI, READ_ENC/WRITE_ENC), so the central's first access is
+  // refused with Insufficient Authentication and the central pairs. A bond
+  // alone is not enough: with an open characteristic and a Security Request
+  // from the footswitch, iPadOS bonded but still left it "Not Connected" after
+  // a power-on. Just Works: no screen or keypad for a code. Bonds persist in
+  // NVS across power-offs and OTA updates (CONFIG_BT_NIMBLE_NVS_PERSIST).
   NimBLEDevice::setSecurityAuth(true /* bond */, false /* MITM */, true /* SC */);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
 
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
     isConnected = true;
-    // First, before the LED/matrix delays below hold up the BLE host task.
-    requestPairing();
     
     drawSmile();
     blinkLEDBlue(50);
@@ -498,6 +501,7 @@ void setupOTA() {
 
 void handleHttpRoot() {
   String body = "three: BLE-MIDI scene player\n";
+  body += bleStatus();
   lockScenes();
   body += "scenes: " + String(sceneStore.count()) + "\n";
   for (size_t i = 0; i < sceneStore.count(); i++) {
