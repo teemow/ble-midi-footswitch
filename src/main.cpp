@@ -29,6 +29,9 @@
 // Recent BLE link events for GET /ble (see include/ble_events.h).
 #include "ble_events.h"
 
+// Device Information Service: iPadOS reconnects a peripheral with it.
+#include "device_info.h"
+
 // LED pins (red, red, green, green, blue, blue)
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
@@ -37,8 +40,11 @@ const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 // (GPIO16) is a safe pin to sample at boot, so it is the portal trigger below.
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
+// The name the footswitch advertises, and its model number.
+static const char BLE_NAME[] = "ThreeFoot";
+
 // Connect to first server found
-BLEMIDI_CREATE_INSTANCE("ThreeFoot", MIDI);
+BLEMIDI_CREATE_INSTANCE(BLE_NAME, MIDI);
 
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 5 //modify for match with your board
@@ -243,6 +249,11 @@ void setup() {
   delay(50);
   bool portalRequested = (digitalRead(btn_pins[0]) == LOW);
 
+  // The Device Information Service joins the GATT table before MIDI.begin()
+  // starts advertising, and with it the GATT server. MIDI.begin() then reuses
+  // this NimBLE instance and server: a second NimBLEDevice::init() does nothing.
+  NimBLEDevice::init(BLE_NAME);
+  deviceinfo::begin(BLE_NAME);
   MIDI.begin(MIDI_CHANNEL_OMNI);
 
   // Request a larger ATT MTU than the 23-byte BLE default. The NimBLE backend
@@ -252,7 +263,7 @@ void setup() {
   // ~22 bytes on the wire once the BLE-MIDI header/timestamps are added, which
   // overflows the default 20-byte payload and silently truncates the SysEx.
   // 247 covers any single SL-2 DT1 frame; the central negotiates down if it
-  // cannot support it. MIDI.begin() above already ran BLEDevice::init().
+  // cannot support it. NimBLEDevice::init() above has brought NimBLE up.
   NimBLEDevice::setMTU(247);
   bleevents::begin();
 

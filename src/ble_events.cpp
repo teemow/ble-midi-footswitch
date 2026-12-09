@@ -3,6 +3,8 @@
 #include <NimBLEDevice.h>
 #include <esp_system.h>
 
+#include "fw_version.h"
+
 namespace bleevents {
 namespace {
 
@@ -139,8 +141,9 @@ void begin() { NimBLEDevice::setCustomGapHandler(onGapEvent); }
 
 String report() {
   esp_reset_reason_t reset = esp_reset_reason();
-  String out = "uptime: " + seconds(millis()) + " s, reset: " +
-               resetName(reset) + " (" + String((int)reset) + ")\n";
+  String out = "firmware: " FW_VERSION "\nuptime: " + seconds(millis()) +
+               " s, reset: " + resetName(reset) + " (" + String((int)reset) +
+               ")\n";
 
   int bonds = NimBLEDevice::getNumBonds();
   out += "bonds: " + String(bonds) + "\n";
