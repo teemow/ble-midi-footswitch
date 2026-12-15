@@ -84,7 +84,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
   - **Banks are now scenes:** SW0/SW1 step the scene cursor and replay (manual
     foot fallback). Matrix shows the scene's display digit (`-` when empty).
   - **SW2–SW5 keep fixed transport CCs to AUM** (decoupled from scene select):
-    `transport_cc[] = {-, -, 60, 61, 62, 63}`, ch 1, val 127 — SW3 stop/rewind,
+    `transport_cc[] = {-, -, 60, 61, 62, 63}`, ch 14, val 127 — SW3 stop/rewind,
     SW4 record, SW5 play, SW2 free. **Verify/adjust these CC numbers against the
     actual AUM mapping on hardware.**
 

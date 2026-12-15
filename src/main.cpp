@@ -122,10 +122,10 @@ WebServer httpServer(80);
 // is never gated on it.
 WiFiUDP oscUdp;
 
-// Fixed transport CCs for the action switches (SW2..SW5), sent to AUM on ch 1
-// val 127. These are decoupled from scene selection (SW3 stop/rewind, SW4
-// record, SW5 play; SW2 free). Adjust to match the AUM MIDI mapping. Indices
-// 0/1 are unused (those switches are scene nav).
+// Fixed transport CCs for the action switches (SW2..SW5), sent to AUM at 127.
+// Transport shares channel 14 with roadie's transport mappings. Scene events
+// keep their authored channels. Indices 0/1 are unused (scene navigation).
+constexpr byte transport_channel = 14;
 const int transport_cc[6] = {-1, -1, 60, 61, 62, 63};
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
@@ -569,7 +569,7 @@ void readCB(void *parameter) {
 void sendControlChange(int note, byte led) {
   if (note < 0) return;  // unmapped switch
   if (isConnected) {
-    MIDI.sendControlChange(note, 127, 1);
+    MIDI.sendControlChange(note, 127, transport_channel);
     digitalWrite(led, HIGH);
     vTaskDelay(250/portTICK_PERIOD_MS);
     digitalWrite(led, LOW);

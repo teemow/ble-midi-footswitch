@@ -8,6 +8,12 @@ and pushed into the device, which then replays them live (no laptop in the loop)
 to the rig over BLE-MIDI and to a mixer over WiFi/OSC. See
 [`docs/roadmap.md`](docs/roadmap.md) for the plan.
 
+## AUM transport
+
+SW2 through SW5 send CC 60 through 63 on MIDI channel 14 at value 127.
+Update existing AUM transport mappings before using this firmware. Scene
+events and incoming triggers keep their own channels.
+
 ## Build (PlatformIO)
 
 ```bash
