@@ -37,8 +37,8 @@
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
 // Button pins. NOTE: btn_pins[2]=GPIO0, [3]=GPIO4, [4]=GPIO15, [5]=GPIO2 are
-// boot-strapping pins; GPIO0 especially must be HIGH at boot. Only btn_pins[0]
-// (GPIO16) is a safe pin to sample at boot, so it is the portal trigger below.
+// boot-strapping pins. GPIO0 especially must be HIGH at boot. Use the red
+// switches for startup options (GPIO16 for setup and GPIO17 for channel 1).
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
 // The name the footswitch advertises, and its model number.

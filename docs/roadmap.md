@@ -84,9 +84,10 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
   - **Banks are now scenes:** SW0/SW1 step the scene cursor and replay (manual
     foot fallback). Matrix shows the scene's display digit (`-` when empty).
   - **SW2–SW5 keep fixed transport CCs to AUM** (decoupled from scene select):
-    CC 60–63, channel 14 (1 in legacy mode), value 127 — SW3 stop/rewind,
-    SW4 record, SW5 play, SW2 free. **Verify/adjust these CC numbers against the
-    actual AUM mapping on hardware.**
+    CC 60–63, channel 14 (1 in legacy mode), value 127.
+    [roadie #845](https://github.com/teemow/roadie/pull/845) maps SW2 to
+    rewind, SW3 to stop/rewind, SW4 to toggle play and SW5 to toggle record.
+    Verify the assignments in AUM before using the pedal live.
 
 **Hardware-verified (2026-06-02):** flashed over USB (`-t upload` + `-t uploadfs`).
 Serial boot log shows `scene: loaded 1 scene(s)`, WiFi + OTA up. Bonded as a BLE
