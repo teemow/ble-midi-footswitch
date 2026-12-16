@@ -25,6 +25,7 @@
 
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
+#include "transport.h"
 
 // Recent BLE link events for GET /ble (see include/ble_events.h).
 #include "ble_events.h"
@@ -129,11 +130,8 @@ WebServer httpServer(80);
 // is never gated on it.
 WiFiUDP oscUdp;
 
-// Fixed transport CCs for the action switches (SW2..SW5), sent to AUM at 127.
-// Transport shares channel 14 with roadie's transport mappings. Scene events
-// keep their authored channels. Indices 0/1 are unused (scene navigation).
-constexpr byte transport_channel = 14;
-const int transport_cc[6] = {-1, -1, 60, 61, 62, 63};
+// roadie #845 maps transport on 14. Older projects can still use 1.
+byte transportChannel = transport::channel(false);
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
 // build flags in platformio.ini so the WEMOS_Matrix_GFX library compiles too.
@@ -196,7 +194,7 @@ void drawFrown();
 void drawHeart();
 void drawChar(char c);
 bool buttonPressed(int i);
-void sendControlChange(int note, byte led);
+void pressTransport(int sw, byte led);
 void blinkLEDRed(int ms);
 void blinkLEDGreen(int ms);
 void blinkLEDBlue(int ms);
@@ -360,7 +358,17 @@ void setup() {
   drawWink();
   delay(1000);
   drawHeart();
+  // Sample after boot, while the greeting is visible. Consume this press
+  // so holding SW1 through WiFi setup cannot replay the previous scene.
+  const bool held = digitalRead(btn_pins[1]) == LOW;
   delay(1000);
+  if (held && digitalRead(btn_pins[1]) == LOW) {
+    transportChannel = transport::channel(true);
+    btn_states[1] = btn_last_states[1] = LOW;
+  }
+  Serial.printf("Transport channel %d\n", transportChannel);
+  drawChar(transportChannel == 1 ? '1' : 'E'); // E = hexadecimal 14
+  delay(750);
 
   // WiFi + OTA. If the portal was requested, that path blocks here (by design)
   // until the user finishes provisioning; otherwise it is a short best-effort
@@ -402,7 +410,7 @@ void loop() {
   // action switches: fixed transport CCs to AUM (decoupled from scene select).
   for (int i = 2; i < 6; i++) {
     if (buttonPressed(i)) {
-      sendControlChange(transport_cc[i], led_pins[i]);
+      pressTransport(i, led_pins[i]);
     }
   }
 }
@@ -519,6 +527,7 @@ void setupOTA() {
 void handleHttpRoot() {
   String body = "three: BLE-MIDI scene player\n";
   body += bleStatus();
+  body += "transport channel: " + String(transportChannel) + "\n";
   lockScenes();
   body += "scenes: " + String(sceneStore.count()) + "\n";
   for (size_t i = 0; i < sceneStore.count(); i++) {
@@ -616,10 +625,9 @@ void readCB(void *parameter) {
   vTaskDelay(1);
 }
 
-void sendControlChange(int note, byte led) {
-  if (note < 0) return;  // unmapped switch
+void pressTransport(int sw, byte led) {
   if (isConnected) {
-    MIDI.sendControlChange(note, 127, transport_channel);
+    transport::press(MIDI, sw, transportChannel);
     digitalWrite(led, HIGH);
     vTaskDelay(250/portTICK_PERIOD_MS);
     digitalWrite(led, LOW);

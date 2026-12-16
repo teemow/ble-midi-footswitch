@@ -1,0 +1,15 @@
+name: Firmware
+on:
+  pull_request:
+  push:
+    branches: [main, fix/ios-bond-reconnect]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/transport.cpp -o /tmp/transport && /tmp/transport
+      - run: pipx install platformio
+      - run: pio run -e lolin32

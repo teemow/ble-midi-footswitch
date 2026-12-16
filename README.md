@@ -10,9 +10,26 @@ to the rig over BLE-MIDI and to a mixer over WiFi/OSC. See
 
 ## AUM transport
 
-SW2 through SW5 send CC 60 through 63 on MIDI channel 14 at value 127.
-Update existing AUM transport mappings before using this firmware. Scene
-events and incoming triggers keep their own channels.
+SW2–SW5 send one CC each (60–63, value 127) on channel 14 by default.
+Only these four switches change. Scene events and incoming triggers retain
+their saved channels.
+
+**Deploy [roadie #845](https://github.com/teemow/roadie/pull/845) first.**
+Reload generated ThreeFoot songs to refresh their transport mappings, then
+update the pedal from the iOS bonding branch with provisioning in place.
+Earlier roadie projects can map channel 14 to plugin parameters. Keep the
+pedal disconnected during the transition.
+
+**For a hand-built project mapped to channel 1**, hold SW1 (lower red) from
+the wink through the heart during startup. Release it when the matrix shows
+`1`. The selection lasts until power-off and consumes the scene button press.
+A normal startup shows `E` (hexadecimal 14). The serial monitor and the HTTP
+status page also show the channel. The pedal never sends on both at once.
+
+To migrate a personal project, save a copy in AUM and change only the
+ThreeFoot transport mappings to channel 14. Keep each CC and action, check
+for conflicting parameter mappings, and verify each switch with playback
+stopped before using the copy live. roadie leaves personal projects alone.
 
 ## Build (PlatformIO)
 
