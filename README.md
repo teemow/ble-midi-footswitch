@@ -34,9 +34,12 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 - To set/change WiFi: **hold SW0 (bank-up) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
-- The captive-portal and OTA passwords are kept out of this repo: copy
-  `include/secrets.h.example` to `include/secrets.h` and set your own values
-  (it is gitignored).
+- The captive-portal and OTA passwords and the known WiFi networks are kept
+  out of this repo and out of files: the build reads them from environment
+  variables (`THREEFOOT_OTA_PASSWORD`, `THREEFOOT_AP_PASSWORD`,
+  `THREEFOOT_WIFI_NETWORKS`; see `scripts/secrets_from_env.py`). Set them for
+  the one command, for example from a password manager. An upload without
+  them is refused.
 
 Material:
 

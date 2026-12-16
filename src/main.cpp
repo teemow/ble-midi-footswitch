@@ -8,7 +8,8 @@
 // Multi-network roaming: the footswitch travels between fixed locations (home,
 // Moritz's practice room, ...). WiFiMulti scans on boot and joins the strongest
 // reachable known AP, so the same firmware works at every location with no
-// reconfiguration. Credentials live in include/secrets.h (gitignored).
+// reconfiguration. Credentials come from the environment at build time
+// (scripts/secrets_from_env.py), never from a file.
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
@@ -25,6 +26,12 @@
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
 
+// Recent BLE link events for GET /ble (see include/ble_events.h).
+#include "ble_events.h"
+
+// Device Information Service: iPadOS reconnects a peripheral with it.
+#include "device_info.h"
+
 // LED pins (red, red, green, green, blue, blue)
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
@@ -33,26 +40,26 @@ const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 // (GPIO16) is a safe pin to sample at boot, so it is the portal trigger below.
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
+// The name the footswitch advertises, and its model number.
+static const char BLE_NAME[] = "ThreeFoot";
+
 // Connect to first server found
-BLEMIDI_CREATE_INSTANCE("ThreeFoot", MIDI);
+BLEMIDI_CREATE_INSTANCE(BLE_NAME, MIDI);
 
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 5 //modify for match with your board
 #endif
 
 // --- WiFi / OTA configuration ---------------------------------------------
-// Passwords are kept out of this public repo: copy include/secrets.h.example to
-// include/secrets.h (gitignored) and set them there. The fallback defaults
-// below keep the build working without it; change them before exposing the
-// device on a network you do not control.
-#if __has_include("secrets.h")
-#include "secrets.h"
-#endif
+// Passwords are kept out of this public repo: scripts/secrets_from_env.py
+// defines them from THREEFOOT_* environment variables at build time. The
+// placeholders below only keep a build without them compiling; that build is
+// never uploaded.
 #ifndef OTA_PASSWORD
-#define OTA_PASSWORD "changeme-ota"   // OTA upload auth (override in secrets.h)
+#define OTA_PASSWORD "changeme-ota"   // OTA upload auth (THREEFOOT_OTA_PASSWORD)
 #endif
 #ifndef AP_PASSWORD
-#define AP_PASSWORD "changeme-ap"     // captive portal passphrase (override in secrets.h)
+#define AP_PASSWORD "changeme-ap"     // captive portal passphrase (THREEFOOT_AP_PASSWORD)
 #endif
 
 static const char *OTA_HOSTNAME = "three";      // -> three.local for espota
@@ -60,9 +67,9 @@ static const char *AP_SSID = "THREE";            // captive portal SSID
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 8000;
 
 // Known networks the footswitch should roam between (home, practice room, ...).
-// Defined in include/secrets.h via the WIFI_NET(ssid, pass) X-macro so real
-// SSIDs/passwords stay out of this public repo. Empty if secrets.h is absent —
-// the device then relies on a captive-portal credential / the portal itself.
+// Defined at build time from THREEFOOT_WIFI_NETWORKS as a WIFI_NET(ssid, pass)
+// X-macro, so real SSIDs/passwords stay out of this public repo. Empty without
+// it: the device then relies on a captive-portal credential / the portal itself.
 struct WifiNetwork { const char *ssid; const char *pass; };
 static const WifiNetwork kWifiNetworks[] = {
 #ifdef WIFI_NETWORKS
@@ -199,6 +206,25 @@ void setupHTTP();
 void startConfigPortal();
 void maybeSetupWiFi(bool startPortal);
 
+// One status line for the HTTP root: how many centrals are connected, how many
+// of those links are encrypted, and how many bonds NVS holds. A bond that
+// survives a power-off shows up here after the reboot, before any central
+// reconnects.
+static String bleStatus() {
+  size_t connected = 0, encrypted = 0;
+  NimBLEServer *server = NimBLEDevice::getServer();
+  if (server != nullptr) {
+    for (uint16_t handle : server->getPeerDevices()) {
+      connected++;
+      if (server->getPeerIDInfo(handle).isEncrypted()) {
+        encrypted++;
+      }
+    }
+  }
+  return "ble: " + String(connected) + " connected, " + String(encrypted) +
+         " encrypted, " + String(NimBLEDevice::getNumBonds()) + " bonded\n";
+}
+
 void setup() {
   Serial.begin(115200);
 
@@ -223,6 +249,11 @@ void setup() {
   delay(50);
   bool portalRequested = (digitalRead(btn_pins[0]) == LOW);
 
+  // The Device Information Service joins the GATT table before MIDI.begin()
+  // starts advertising, and with it the GATT server. MIDI.begin() then reuses
+  // this NimBLE instance and server: a second NimBLEDevice::init() does nothing.
+  NimBLEDevice::init(BLE_NAME);
+  deviceinfo::begin(BLE_NAME);
   MIDI.begin(MIDI_CHANNEL_OMNI);
 
   // Request a larger ATT MTU than the 23-byte BLE default. The NimBLE backend
@@ -232,8 +263,21 @@ void setup() {
   // ~22 bytes on the wire once the BLE-MIDI header/timestamps are added, which
   // overflows the default 20-byte payload and silently truncates the SysEx.
   // 247 covers any single SL-2 DT1 frame; the central negotiates down if it
-  // cannot support it. MIDI.begin() above already ran BLEDevice::init().
+  // cannot support it. NimBLEDevice::init() above has brought NimBLE up.
   NimBLEDevice::setMTU(247);
+  bleevents::begin();
+
+  // Bond with the central, so it brings the footswitch back by itself after a
+  // power-on. iOS/iPadOS 16+ reconnects a BLE-MIDI peripheral at power-on only
+  // if it "supports pairing": the MIDI characteristic needs an encrypted link
+  // (lib/BLE-MIDI, READ_ENC/WRITE_ENC), so the central's first access is
+  // refused with Insufficient Authentication and the central pairs. A bond
+  // alone is not enough: with an open characteristic and a Security Request
+  // from the footswitch, iPadOS bonded but still left it "Not Connected" after
+  // a power-on. Just Works: no screen or keypad for a code. Bonds persist in
+  // NVS across power-offs and OTA updates (CONFIG_BT_NIMBLE_NVS_PERSIST).
+  NimBLEDevice::setSecurityAuth(true /* bond */, false /* MITM */, true /* SC */);
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
 
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
@@ -375,7 +419,7 @@ void maybeSetupWiFi(bool startPortal) {
 
   drawChar('w');
 
-  // 1. Known networks from secrets.h (home, practice room, ...). WiFiMulti
+  // 1. Known networks from the build (home, practice room, ...). WiFiMulti
   //    scans and joins the strongest reachable one, so the same firmware roams
   //    between locations with no reconfiguration.
   bool connected = false;
@@ -387,7 +431,7 @@ void maybeSetupWiFi(bool startPortal) {
   }
 
   // 2. Fall back to a credential saved by an earlier captive-portal run (an
-  //    ad-hoc network that is not baked into secrets.h).
+  //    ad-hoc network that is not baked into the build).
   if (!connected) {
     WiFi.begin();
     unsigned long start = millis();
@@ -461,7 +505,9 @@ void setupOTA() {
 // The mcp-midi-controller compiles a song's scene into the on-device schema
 // (see data/scenes/README.md) and pushes it here. Endpoints:
 //
-//   GET    /            -> plain-text status (scene count + names)
+//   GET    /            -> plain-text status (BLE links and bonds, scene count + names)
+//   GET    /ble         -> plain-text BLE report: uptime, reset reason, bonded
+//                          addresses and the recent link events
 //   GET    /scenes      -> JSON array of {id,name,bank,events} currently loaded
 //   POST   /scenes      -> body is one compiled scene JSON; stored + hot-reloaded
 //                          (?id=<stem> overrides the filename, else the body "id")
@@ -472,6 +518,7 @@ void setupOTA() {
 
 void handleHttpRoot() {
   String body = "three: BLE-MIDI scene player\n";
+  body += bleStatus();
   lockScenes();
   body += "scenes: " + String(sceneStore.count()) + "\n";
   for (size_t i = 0; i < sceneStore.count(); i++) {
@@ -544,6 +591,9 @@ void handleHttpDeleteScene() {
 
 void setupHTTP() {
   httpServer.on("/", HTTP_GET, handleHttpRoot);
+  httpServer.on("/ble", HTTP_GET, []() {
+    httpServer.send(200, "text/plain", bleevents::report());
+  });
   httpServer.on("/scenes", HTTP_GET, handleHttpListScenes);
   httpServer.on("/scenes", HTTP_POST, handleHttpPostScene);
   httpServer.on("/scenes", HTTP_DELETE, handleHttpDeleteScene);
