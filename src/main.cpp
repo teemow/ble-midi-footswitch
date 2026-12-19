@@ -13,6 +13,7 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
+#include <atomic>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <WiFiManager.h>
@@ -130,7 +131,9 @@ WebServer httpServer(80);
 // is never gated on it.
 WiFiUDP oscUdp;
 
-// roadie #845 maps transport on 14. Older projects can still use 1.
+// BLE and inbound scene changes can arrive during the greeting. Let setup
+// own the display until the player has seen the transport channel.
+std::atomic<bool> greeting{true};
 byte transportChannel = transport::channel(false);
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
@@ -280,7 +283,8 @@ void setup() {
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
     isConnected = true;
-    
+    if (greeting.load()) return;
+
     drawSmile();
     blinkLEDBlue(50);
     vTaskDelay(50/portTICK_PERIOD_MS);
@@ -292,6 +296,7 @@ void setup() {
   BLEMIDI.setHandleDisconnected([]() {
     Serial.println("---------NOT CONNECTED---------");
     isConnected = false;
+    if (greeting.load()) return;
 
     drawFrown();
     blinkLEDRed(50);
@@ -367,8 +372,19 @@ void setup() {
     btn_states[1] = btn_last_states[1] = LOW;
   }
   Serial.printf("Transport channel %d\n", transportChannel);
-  drawChar(transportChannel == 1 ? '1' : 'E'); // E = hexadecimal 14
-  delay(750);
+  if (transportChannel == transport::channel(true)) {
+    drawChar('L');
+  } else {
+    // Decimal 14, leaving E for OTA errors.
+    static const uint8_t PROGMEM fourteen[] = {
+      0x00, 0x44, 0xC5, 0x45, 0x47, 0x41, 0xE1, 0x00
+    };
+    matrix.clear();
+    matrix.drawBitmap(0, 0, fourteen, 8, 8, LED_ON);
+    matrix.writeDisplay();
+  }
+  delay(1500);
+  greeting.store(false);
 
   // WiFi + OTA. If the portal was requested, that path blocks here (by design)
   // until the user finishes provisioning; otherwise it is a short best-effort
@@ -868,6 +884,7 @@ void clearMatrix() {
 // Show the current scene's display digit (1..9). A dash means the store is
 // empty (no scenes pushed yet).
 void drawScene() {
+  if (greeting.load()) return;
   matrix.clear();
   lockScenes();
   bool empty = sceneStore.empty();
@@ -878,6 +895,9 @@ void drawScene() {
   } else {
     matrix.drawChar(1, 1, d + 48, 1, 0, 1);
   }
+  // The scene font starts at (1,1). Keep the corner lit in legacy mode
+  // even when BLE reconnects or the selected scene changes.
+  if (transportChannel == transport::channel(true)) matrix.drawPixel(0, 0, LED_ON);
   matrix.writeDisplay();
 }
 

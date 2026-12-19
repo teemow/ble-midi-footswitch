@@ -85,7 +85,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
     foot fallback). Matrix shows the scene's display digit (`-` when empty).
   - **SW2–SW5 keep fixed transport CCs to AUM** (decoupled from scene select):
     CC 60–63, channel 14 (1 in legacy mode), value 127.
-    [roadie #845](https://github.com/teemow/roadie/pull/845) maps SW2 to
+    [roadie #866](https://github.com/teemow/roadie/pull/866) maps SW2 to
     rewind, SW3 to stop/rewind, SW4 to toggle play and SW5 to toggle record.
     Verify the assignments in AUM before using the pedal live.
 

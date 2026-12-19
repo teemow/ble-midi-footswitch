@@ -14,7 +14,7 @@ SW2–SW5 send one CC each (60–63, value 127) on channel 14 by default.
 Only these four switches change. Scene events and incoming triggers retain
 their saved channels.
 
-**Deploy [roadie #845](https://github.com/teemow/roadie/pull/845) first.**
+**Deploy [roadie #866](https://github.com/teemow/roadie/pull/866) first.**
 Reload generated ThreeFoot songs to refresh their transport mappings, then
 update the pedal from the iOS bonding branch with provisioning in place.
 Earlier roadie projects can map channel 14 to plugin parameters. Keep the
@@ -22,9 +22,11 @@ pedal disconnected during the transition.
 
 **For a hand-built project mapped to channel 1**, hold SW1 (lower red) from
 the wink through the heart during startup. Release it when the matrix shows
-`1`. The selection lasts until power-off and consumes the scene button press.
-A normal startup shows `E` (hexadecimal 14). The serial monitor and the HTTP
-status page also show the channel. The pedal never sends on both at once.
+`L`. A dot at the top left of each scene digit or dash marks channel 1.
+The startup press is consumed. Every reset, including an OTA update,
+watchdog restart or brownout, defaults to channel 14 unless SW1 is held
+again. Normal startup shows `14`. The serial monitor and HTTP status page
+also show the channel. The pedal sends on one channel at a time.
 
 To migrate a personal project, save a copy in AUM and change only the
 ThreeFoot transport mappings to channel 14. Keep each CC and action, check
