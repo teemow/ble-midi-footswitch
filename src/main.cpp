@@ -13,6 +13,7 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
+#include <atomic>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <WiFiManager.h>
@@ -25,6 +26,7 @@
 
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
+#include "transport.h"
 
 // Recent BLE link events for GET /ble (see include/ble_events.h).
 #include "ble_events.h"
@@ -36,8 +38,8 @@
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
 // Button pins. NOTE: btn_pins[2]=GPIO0, [3]=GPIO4, [4]=GPIO15, [5]=GPIO2 are
-// boot-strapping pins; GPIO0 especially must be HIGH at boot. Only btn_pins[0]
-// (GPIO16) is a safe pin to sample at boot, so it is the portal trigger below.
+// boot-strapping pins. GPIO0 especially must be HIGH at boot. Use the red
+// switches for startup options (GPIO16 for setup and GPIO17 for channel 1).
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
 // The name the footswitch advertises, and its model number.
@@ -129,11 +131,10 @@ WebServer httpServer(80);
 // is never gated on it.
 WiFiUDP oscUdp;
 
-// Fixed transport CCs for the action switches (SW2..SW5), sent to AUM on ch 1
-// val 127. These are decoupled from scene selection (SW3 stop/rewind, SW4
-// record, SW5 play; SW2 free). Adjust to match the AUM MIDI mapping. Indices
-// 0/1 are unused (those switches are scene nav).
-const int transport_cc[6] = {-1, -1, 60, 61, 62, 63};
+// BLE and inbound scene changes can arrive during the greeting. Let setup
+// own the display until the player has seen the transport channel.
+std::atomic<bool> greeting{true};
+byte transportChannel = transport::channel(false);
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
 // build flags in platformio.ini so the WEMOS_Matrix_GFX library compiles too.
@@ -196,7 +197,7 @@ void drawFrown();
 void drawHeart();
 void drawChar(char c);
 bool buttonPressed(int i);
-void sendControlChange(int note, byte led);
+void pressTransport(int sw, byte led);
 void blinkLEDRed(int ms);
 void blinkLEDGreen(int ms);
 void blinkLEDBlue(int ms);
@@ -282,7 +283,8 @@ void setup() {
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
     isConnected = true;
-    
+    if (greeting.load()) return;
+
     drawSmile();
     blinkLEDBlue(50);
     vTaskDelay(50/portTICK_PERIOD_MS);
@@ -294,6 +296,7 @@ void setup() {
   BLEMIDI.setHandleDisconnected([]() {
     Serial.println("---------NOT CONNECTED---------");
     isConnected = false;
+    if (greeting.load()) return;
 
     drawFrown();
     blinkLEDRed(50);
@@ -360,7 +363,28 @@ void setup() {
   drawWink();
   delay(1000);
   drawHeart();
+  // Sample after boot, while the greeting is visible. Consume this press
+  // so holding SW1 through WiFi setup cannot replay the previous scene.
+  const bool held = digitalRead(btn_pins[1]) == LOW;
   delay(1000);
+  if (held && digitalRead(btn_pins[1]) == LOW) {
+    transportChannel = transport::channel(true);
+    btn_states[1] = btn_last_states[1] = LOW;
+  }
+  Serial.printf("Transport channel %d\n", transportChannel);
+  if (transportChannel == transport::channel(true)) {
+    drawChar('L');
+  } else {
+    // Decimal 14, leaving E for OTA errors.
+    static const uint8_t PROGMEM fourteen[] = {
+      0x00, 0x44, 0xC5, 0x45, 0x47, 0x41, 0xE1, 0x00
+    };
+    matrix.clear();
+    matrix.drawBitmap(0, 0, fourteen, 8, 8, LED_ON);
+    matrix.writeDisplay();
+  }
+  delay(1500);
+  greeting.store(false);
 
   // WiFi + OTA. If the portal was requested, that path blocks here (by design)
   // until the user finishes provisioning; otherwise it is a short best-effort
@@ -402,7 +426,7 @@ void loop() {
   // action switches: fixed transport CCs to AUM (decoupled from scene select).
   for (int i = 2; i < 6; i++) {
     if (buttonPressed(i)) {
-      sendControlChange(transport_cc[i], led_pins[i]);
+      pressTransport(i, led_pins[i]);
     }
   }
 }
@@ -519,6 +543,7 @@ void setupOTA() {
 void handleHttpRoot() {
   String body = "three: BLE-MIDI scene player\n";
   body += bleStatus();
+  body += "transport channel: " + String(transportChannel) + "\n";
   lockScenes();
   body += "scenes: " + String(sceneStore.count()) + "\n";
   for (size_t i = 0; i < sceneStore.count(); i++) {
@@ -616,10 +641,9 @@ void readCB(void *parameter) {
   vTaskDelay(1);
 }
 
-void sendControlChange(int note, byte led) {
-  if (note < 0) return;  // unmapped switch
+void pressTransport(int sw, byte led) {
   if (isConnected) {
-    MIDI.sendControlChange(note, 127, 1);
+    transport::press(MIDI, sw, transportChannel);
     digitalWrite(led, HIGH);
     vTaskDelay(250/portTICK_PERIOD_MS);
     digitalWrite(led, LOW);
@@ -860,6 +884,7 @@ void clearMatrix() {
 // Show the current scene's display digit (1..9). A dash means the store is
 // empty (no scenes pushed yet).
 void drawScene() {
+  if (greeting.load()) return;
   matrix.clear();
   lockScenes();
   bool empty = sceneStore.empty();
@@ -870,6 +895,9 @@ void drawScene() {
   } else {
     matrix.drawChar(1, 1, d + 48, 1, 0, 1);
   }
+  // The scene font starts at (1,1). Keep the corner lit in legacy mode
+  // even when BLE reconnects or the selected scene changes.
+  if (transportChannel == transport::channel(true)) matrix.drawPixel(0, 0, LED_ON);
   matrix.writeDisplay();
 }
 
