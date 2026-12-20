@@ -131,11 +131,17 @@ bool BLEMIDI_ESP32_NimBLE::begin(const char *deviceName, BLEMIDI_Transport<class
     // Create the BLE Service
     auto service = _server->createService(BLEUUID(SERVICE_UUID));
 
-    // Create a BLE Characteristic
+    // Create a BLE Characteristic. Local change (see lib/README.md): reads and
+    // writes need an encrypted link. The central's first access is refused with
+    // Insufficient Authentication, so the central pairs, and iOS/macOS then
+    // count the footswitch as a pairing BLE-MIDI device that they reconnect by
+    // themselves at power-on.
     _characteristic = service->createCharacteristic(
         BLEUUID(CHARACTERISTIC_UUID),
         NIMBLE_PROPERTY::READ |
+            NIMBLE_PROPERTY::READ_ENC |
             NIMBLE_PROPERTY::WRITE |
+            NIMBLE_PROPERTY::WRITE_ENC |
             NIMBLE_PROPERTY::NOTIFY |
             NIMBLE_PROPERTY::WRITE_NR);
 

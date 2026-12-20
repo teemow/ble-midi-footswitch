@@ -31,7 +31,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
 - Added **WiFi + OTA** that coexist with BLE-MIDI:
   - Best-effort STA connect on boot using saved credentials (8 s timeout); if it
     fails, the device continues **BLE-only** (the live path is never blocked).
-  - **Captive portal** (AP `THREE` / `THR33!!!`, via WiFiManager) only when
+  - **Captive portal** (AP `THREE`, via WiFiManager) only when
     **SW0 (bank-up, GPIO16) is held at boot** — so it never hangs in AP mode
     during a gig.
   - **ArduinoOTA** (mDNS `three.local`, password-protected). Build/flash OTA with
@@ -46,7 +46,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
   auto-bridges it into the ALSA sequencer as `ThreeFoot Bluetooth`), then
   `aseqdump`'d the port while pressing switches:
   - SW2–5 on bank 1 → CC 60/61/62/63; SW2 on bank 2 → CC 64. Matches
-    `58 + i + (bank-1)*4`, channel 1, value 127, momentary (no value-0).
+    the original banked firmware. See [current transport](../README.md#aum-transport).
   - SW0/SW1 (bank up/down) emit no MIDI — bank navigation only.
   - Matrix: **smile** on BLE connect, **frown** on disconnect, bank digit
     tracks 1↔2. Each action switch lights its own LED on press.
@@ -84,9 +84,10 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
   - **Banks are now scenes:** SW0/SW1 step the scene cursor and replay (manual
     foot fallback). Matrix shows the scene's display digit (`-` when empty).
   - **SW2–SW5 keep fixed transport CCs to AUM** (decoupled from scene select):
-    `transport_cc[] = {-, -, 60, 61, 62, 63}`, ch 1, val 127 — SW3 stop/rewind,
-    SW4 record, SW5 play, SW2 free. **Verify/adjust these CC numbers against the
-    actual AUM mapping on hardware.**
+    CC 60–63, channel 14 (1 in legacy mode), value 127.
+    [roadie #866](https://github.com/teemow/roadie/pull/866) maps SW2 to
+    rewind, SW3 to stop/rewind, SW4 to toggle play and SW5 to toggle record.
+    Verify the assignments in AUM before using the pedal live.
 
 **Hardware-verified (2026-06-02):** flashed over USB (`-t upload` + `-t uploadfs`).
 Serial boot log shows `scene: loaded 1 scene(s)`, WiFi + OTA up. Bonded as a BLE
@@ -102,7 +103,7 @@ to a laptop and `aseqdump`'d, every switch was pressed and captured:
   scene loaded they clamp to it and re-replay (matrix stays on its digit), as
   designed.
 - **SW2–SW5** sent fixed transport CCs **60 / 61 / 62 / 63** (ch 1, val 127),
-  matching `transport_cc[]`.
+  on the pre-migration firmware.
 - SW0/SW1 now share the same post-replay LED hold (250 ms) so the foot-nav LED is
   visible. (Note: on *this* unit the SW0 upper-red LED is a dead LED / bad joint —
   switch + MIDI verified working; cosmetic LED repair tracked in the private rig
@@ -203,8 +204,7 @@ to a laptop and `aseqdump`'d, every switch was pressed and captured:
 
 - WiFi + BLE (NimBLE) coexistence headroom on the Lolin32 (RAM + radio sharing).
 - Scene-push transport: WiFi/HTTP vs BLE-MIDI SysEx (or both).
-- Whether to redesign the bank/CC layout (today: channel 1, CC 60–95, banked) to
-  match the scene model rather than the legacy flat map.
+- Whether additional scene controls should complement the fixed transport CCs.
 
 ## Build & flash quick reference
 
@@ -222,5 +222,5 @@ pio run -e ota -t upload
 pio run -e lolin32 -t uploadfs
 
 # First-time / re-provision WiFi: hold SW0 (bank-up) while powering on,
-# then join AP "THREE" (pass THR33!!!) and pick your network.
+# then join AP "THREE" (passphrase: THREEFOOT_AP_PASSWORD) and pick your network.
 ```
