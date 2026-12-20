@@ -367,8 +367,12 @@ void setup() {
   // so holding SW1 through WiFi setup cannot replay the previous scene.
   const bool held = digitalRead(btn_pins[1]) == LOW;
   delay(1000);
-  if (held && digitalRead(btn_pins[1]) == LOW) {
+  const bool stillHeld = digitalRead(btn_pins[1]) == LOW;
+  if (held && stillHeld) {
     transportChannel = transport::channel(true);
+  }
+  if (stillHeld) {
+    // A press that began late still must not replay the previous scene.
     btn_states[1] = btn_last_states[1] = LOW;
   }
   Serial.printf("Transport channel %d\n", transportChannel);
