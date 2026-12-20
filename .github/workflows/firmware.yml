@@ -9,7 +9,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - run: g++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/transport.cpp -o /tmp/transport && /tmp/transport
       - run: pipx install platformio==6.2.0
       - run: pio run -e lolin32
