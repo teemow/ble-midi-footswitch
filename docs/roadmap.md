@@ -83,6 +83,8 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
     expands it into the scene's outgoing MIDI. No button press needed in-song.
   - **Banks are now scenes:** SW0/SW1 step the scene cursor and replay (manual
     foot fallback). Matrix shows the scene's display digit (`-` when empty).
+    With an empty store they send CC 85 (next) and CC 86 (previous), and a
+    hold of SW3 sends CC 87 (keep): [switch messages](../README.md#switch-messages).
   - **SW2–SW5 keep fixed transport CCs to AUM** (decoupled from scene select):
     CC 60–63, channel 14 (1 in legacy mode), value 127.
     [roadie #866](https://github.com/teemow/roadie/pull/866) maps SW2 to

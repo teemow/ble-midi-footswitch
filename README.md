@@ -14,6 +14,32 @@ SW2–SW5 send one CC each (60–63, value 127) on channel 14 by default.
 Only these four switches change. Scene events and incoming triggers retain
 their saved channels.
 
+### Switch messages
+
+Every message is a CC, value 127, on the transport channel (14, or 1 in
+legacy mode), sent once on press. Nothing is sent on release.
+
+| Switch | Press | Held 800 ms |
+|---|---|---|
+| SW0 upper red | replays the next stored scene; with an empty store, CC 85 (next) | — |
+| SW1 lower red | replays the previous stored scene; with an empty store, CC 86 (previous) | — |
+| SW2 | CC 60 | — |
+| SW3 | CC 61 | CC 87 (keep), once, after the press's CC 61; the matrix shows `K` |
+| SW4 | CC 62 | — |
+| SW5 | CC 63 | — |
+
+- **Transport stays as it was.** A hold never delays, repeats or releases
+  CC 60–63, so a host that maps them sees no change.
+- **Keep is a hold of SW3**, because its press sends Stop/Rewind, which only
+  rewinds a stopped transport. SW4's Toggle Play would start playback.
+  A hold also guards keep against a stray tap.
+- **85, 86 and 87 are undefined in MIDI 1.0** and mapped by nothing on
+  channel 14 in a roadie session with `threefoot: true`. Keep them out of
+  AUM's MIDI Control.
+- **A recording host** (roadie's Play Along) runs with an empty scene store
+  and maps CC 85 to the next section, CC 86 to the previous, CC 60 to redo,
+  CC 63 to record or stop and CC 87 to keep. It ignores CC 61 and CC 62.
+
 **Deploy [roadie #866](https://github.com/teemow/roadie/pull/866) first.**
 Reload generated ThreeFoot songs to refresh their transport mappings, then
 update the pedal from the iOS bonding branch with provisioning in place.

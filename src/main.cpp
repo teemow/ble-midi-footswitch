@@ -135,6 +135,7 @@ WiFiUDP oscUdp;
 // own the display until the player has seen the transport channel.
 std::atomic<bool> greeting{true};
 byte transportChannel = transport::channel(false);
+transport::Hold keepHold;
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
 // build flags in platformio.ini so the WEMOS_Matrix_GFX library compiles too.
@@ -197,7 +198,8 @@ void drawFrown();
 void drawHeart();
 void drawChar(char c);
 bool buttonPressed(int i);
-void pressTransport(int sw, byte led);
+bool scenesStored();
+void pressTransport(int sw, byte led, bool stored);
 void blinkLEDRed(int ms);
 void blinkLEDGreen(int ms);
 void blinkLEDBlue(int ms);
@@ -407,31 +409,31 @@ void loop() {
     httpServer.handleClient();
   }
 
-  // upper red: next scene (foot fallback for selecting + replaying a scene).
-  if (buttonPressed(0)) {
-    digitalWrite(led_pins[0], HIGH);
-    lockScenes();
-    selectScene(currentScene + 1, true);
-    unlockScenes();
-    vTaskDelay(250/portTICK_PERIOD_MS);
-    digitalWrite(led_pins[0], LOW);
-  }
-
-  // lower red: previous scene.
-  if (buttonPressed(1)) {
-    digitalWrite(led_pins[1], HIGH);
-    lockScenes();
-    selectScene(currentScene - 1, true);
-    unlockScenes();
-    vTaskDelay(250/portTICK_PERIOD_MS);
-    digitalWrite(led_pins[1], LOW);
-  }
-
-  // action switches: fixed transport CCs to AUM (decoupled from scene select).
-  for (int i = 2; i < 6; i++) {
-    if (buttonPressed(i)) {
-      pressTransport(i, led_pins[i]);
+  // SW0/SW1 step through stored scenes and replay them; with an empty store
+  // they send next and previous. SW2-SW5 send fixed transport CCs to AUM.
+  for (int i = 0; i < 6; i++) {
+    if (!buttonPressed(i)) continue;
+    const unsigned long pressedAt = millis();
+    const bool stored = i < 2 && scenesStored();
+    if (stored) {
+      digitalWrite(led_pins[i], HIGH);
+      lockScenes();
+      selectScene(currentScene + (i == 0 ? 1 : -1), true);
+      unlockScenes();
+      vTaskDelay(250/portTICK_PERIOD_MS);
+      digitalWrite(led_pins[i], LOW);
+    } else {
+      pressTransport(i, led_pins[i], stored);
     }
+    if (i == transport::kKeepSwitch) keepHold.press(pressedAt);
+  }
+
+  // Held past the threshold, SW3 also sends keep, once.
+  if (keepHold.due(btn_states[transport::kKeepSwitch] == LOW, millis()) && isConnected) {
+    transport::keep(MIDI, transportChannel);
+    drawChar('K');
+    vTaskDelay(500/portTICK_PERIOD_MS);
+    drawScene();
   }
 }
 
@@ -645,9 +647,16 @@ void readCB(void *parameter) {
   vTaskDelay(1);
 }
 
-void pressTransport(int sw, byte led) {
+bool scenesStored() {
+  lockScenes();
+  const bool stored = !sceneStore.empty();
+  unlockScenes();
+  return stored;
+}
+
+void pressTransport(int sw, byte led, bool stored) {
   if (isConnected) {
-    transport::press(MIDI, sw, transportChannel);
+    transport::press(MIDI, sw, transportChannel, stored);
     digitalWrite(led, HIGH);
     vTaskDelay(250/portTICK_PERIOD_MS);
     digitalWrite(led, LOW);
