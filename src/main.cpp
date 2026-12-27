@@ -14,6 +14,7 @@
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
 #include <atomic>
+#include <mutex>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <WiFiManager.h>
@@ -26,20 +27,25 @@
 
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
+#include "screen.h"
 #include "transport.h"
 
 // Recent BLE link events for GET /ble (see include/ble_events.h).
 #include "ble_events.h"
 
+// Why the pedal started, for GET /ble too.
+#include "starts.h"
+
 // Device Information Service: iPadOS reconnects a peripheral with it.
 #include "device_info.h"
 
-// LED pins (red, red, green, green, blue, blue)
+// LED pins (red, red, green, green, blue, blue). GPIO12 must be low when the
+// chip starts, or the flash gets 1.8 V; its LED to ground keeps it there.
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
-// Button pins. NOTE: btn_pins[2]=GPIO0, [3]=GPIO4, [4]=GPIO15, [5]=GPIO2 are
-// boot-strapping pins. GPIO0 especially must be HIGH at boot. Use the red
-// switches for startup options (GPIO16 for setup and GPIO17 for channel 1).
+// Button pins. SW2 (GPIO0) held while switching on starts the chip's serial
+// loader instead of the firmware, so the red switches carry the startup options
+// (GPIO16 for setup and GPIO17 for channel 1).
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
 // The name the footswitch advertises, and its model number.
@@ -93,7 +99,8 @@ bool otaInProgress = false;
 // Continuos Read function (See FreeRTOS multitasks)
 void readCB(void *parameter);
 
-bool isConnected = false;
+// Set by the BLE callbacks, shown by loop().
+std::atomic<bool> isConnected{false};
 
 int btn_states[6] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
 int btn_last_states[6] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
@@ -119,6 +126,15 @@ SemaphoreHandle_t sceneMux = nullptr;
 inline void lockScenes()   { if (sceneMux) xSemaphoreTakeRecursive(sceneMux, portMAX_DELAY); }
 inline void unlockScenes() { if (sceneMux) xSemaphoreGiveRecursive(sceneMux); }
 
+// A replay holds sceneMux for as long as it takes, so loop() never waits for it:
+// it shows sceneNumber (0: the store is empty) and leaves the steps of the foot
+// to the MIDI task.
+std::atomic<uint8_t> sceneNumber{0};
+std::atomic<int> sceneSteps{0};
+
+// loop() and the MIDI task both send.
+std::mutex sendMux;
+
 // Scene push + introspection over WiFi (Phase 2). Design-time only: the
 // mcp-midi-controller compiles a scene and POSTs it here; live shows are
 // BLE-only. Plain HTTP on the trusted home network, same trust model as OTA.
@@ -131,11 +147,13 @@ WebServer httpServer(80);
 // is never gated on it.
 WiFiUDP oscUdp;
 
-// BLE and inbound scene changes can arrive during the greeting. Let setup
-// own the display until the player has seen the transport channel.
-std::atomic<bool> greeting{true};
 byte transportChannel = transport::channel(false);
 transport::Hold keepHold;
+
+// Only setup() and then loop() draw and light: a picture or an LED runs on a
+// Countdown, and nothing waits for it.
+Screen screen;
+Countdown lights[6];
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
 // build flags in platformio.ini so the WEMOS_Matrix_GFX library compiles too.
@@ -186,24 +204,15 @@ static const uint8_t PROGMEM
     B00000000 };
 
 // Forward declarations
-void clearMatrix();
-void drawScene();
 void replayScene(const scenes::Scene &sc);
 void sendOsc(const scenes::Event &ev);
-void replaySelected();
-void selectScene(int index, bool replay);
-void drawSmile();
-void drawWink();
-void drawFrown();
-void drawHeart();
-void drawChar(char c);
+void selectScene(int index);
+void updateSceneNumber();
+void drawBitmap(const uint8_t *rows);
+void show(Picture picture);
 bool buttonPressed(int i);
-bool scenesStored();
-void pressTransport(int sw, byte led, bool stored);
-void blinkLEDRed(int ms);
-void blinkLEDGreen(int ms);
-void blinkLEDBlue(int ms);
-void blinkAllLEDs(int ms);
+void press(int sw, uint32_t now);
+void showConnection(uint32_t now);
 void setupOTA();
 void setupHTTP();
 void startConfigPortal();
@@ -230,12 +239,14 @@ static String bleStatus() {
 
 void setup() {
   Serial.begin(115200);
+  starts::count();
+  Serial.print(starts::report());
 
   // Created before the scene store / inbound handlers so every store access is
   // serialisable from the very first event.
   sceneMux = xSemaphoreCreateRecursiveMutex();
 
-  clearMatrix();
+  matrix.writeDisplay();
 
   // initialize button pins
   for (int i = 0; i < 6; i++) {
@@ -285,27 +296,11 @@ void setup() {
   BLEMIDI.setHandleConnected([]() {
     Serial.println("---------CONNECTED---------");
     isConnected = true;
-    if (greeting.load()) return;
-
-    drawSmile();
-    blinkLEDBlue(50);
-    vTaskDelay(50/portTICK_PERIOD_MS);
-    blinkLEDBlue(50);
-    vTaskDelay(850/portTICK_PERIOD_MS);
-    drawScene();
   });
 
   BLEMIDI.setHandleDisconnected([]() {
     Serial.println("---------NOT CONNECTED---------");
     isConnected = false;
-    if (greeting.load()) return;
-
-    drawFrown();
-    blinkLEDRed(50);
-    vTaskDelay(50/portTICK_PERIOD_MS);
-    blinkLEDRed(50);
-    vTaskDelay(850/portTICK_PERIOD_MS);
-    drawScene();
   });
 
   // Inbound MIDI from AUM selects + replays a scene (the live in-song path:
@@ -313,14 +308,14 @@ void setup() {
   MIDI.setHandleProgramChange([](byte channel, byte program) {
     lockScenes();
     int i = sceneStore.matchProgramChange(channel, program);
-    if (i >= 0) selectScene(i, true);
+    if (i >= 0) selectScene(i);
     unlockScenes();
   });
 
   MIDI.setHandleControlChange([](byte channel, byte cc, byte value) {
     lockScenes();
     int i = sceneStore.matchControlChange(channel, cc, value);
-    if (i >= 0) selectScene(i, true);
+    if (i >= 0) selectScene(i);
     unlockScenes();
   });
 
@@ -328,7 +323,7 @@ void setup() {
     digitalWrite(LED_BUILTIN, LOW);
     lockScenes();
     int i = sceneStore.matchNoteOn(channel, note);
-    if (i >= 0) selectScene(i, true);
+    if (i >= 0) selectScene(i);
     unlockScenes();
   });
 
@@ -340,6 +335,7 @@ void setup() {
   // just means no scenes to replay yet (the mcp server pushes them in Phase 2).
   lockScenes();
   sceneStore.begin();
+  updateSceneNumber();
   unlockScenes();
 
   //See FreeRTOS for more multitask info
@@ -356,15 +352,17 @@ void setup() {
   digitalWrite(LED_BUILTIN, LOW);
 
   // Greeting
-  blinkLEDRed(100);
-  blinkLEDGreen(100);
-  blinkLEDBlue(100);
+  for (int pin : led_pins) {
+    digitalWrite(pin, HIGH);
+    delay(100);
+    digitalWrite(pin, LOW);
+  }
 
-  drawSmile();
+  drawBitmap(smile_bmp);
   delay(1000);
-  drawWink();
+  drawBitmap(wink_bmp);
   delay(1000);
-  drawHeart();
+  drawBitmap(heart_bmp);
   // Sample after boot, while the greeting is visible. Consume this press
   // so holding SW1 through WiFi setup cannot replay the previous scene.
   const bool held = digitalRead(btn_pins[1]) == LOW;
@@ -379,25 +377,20 @@ void setup() {
   }
   Serial.printf("Transport channel %d\n", transportChannel);
   if (transportChannel == transport::channel(true)) {
-    drawChar('L');
+    show({Picture::Letter, 'L'});
   } else {
     // Decimal 14, leaving E for OTA errors.
     static const uint8_t PROGMEM fourteen[] = {
       0x00, 0x44, 0xC5, 0x45, 0x47, 0x41, 0xE1, 0x00
     };
-    matrix.clear();
-    matrix.drawBitmap(0, 0, fourteen, 8, 8, LED_ON);
-    matrix.writeDisplay();
+    drawBitmap(fourteen);
   }
   delay(1500);
-  greeting.store(false);
 
   // WiFi + OTA. If the portal was requested, that path blocks here (by design)
   // until the user finishes provisioning; otherwise it is a short best-effort
   // connect and we fall through to BLE-only if it fails.
   maybeSetupWiFi(portalRequested);
-
-  drawScene();
 }
 
 void loop() {
@@ -409,32 +402,53 @@ void loop() {
     httpServer.handleClient();
   }
 
-  // SW0/SW1 step through stored scenes and replay them; with an empty store
-  // they send next and previous. SW2-SW5 send fixed transport CCs to AUM.
+  const uint32_t now = millis();
+  showConnection(now);
+
   for (int i = 0; i < 6; i++) {
-    if (!buttonPressed(i)) continue;
-    const unsigned long pressedAt = millis();
-    const bool stored = i < 2 && scenesStored();
-    if (stored) {
-      digitalWrite(led_pins[i], HIGH);
-      lockScenes();
-      selectScene(currentScene + (i == 0 ? 1 : -1), true);
-      unlockScenes();
-      vTaskDelay(250/portTICK_PERIOD_MS);
-      digitalWrite(led_pins[i], LOW);
-    } else {
-      pressTransport(i, led_pins[i], stored);
-    }
-    if (i == transport::kKeepSwitch) keepHold.press(pressedAt);
+    if (buttonPressed(i)) press(i, now);
   }
 
   // Held past the threshold, SW3 also sends keep, once.
-  if (keepHold.due(btn_states[transport::kKeepSwitch] == LOW, millis()) && isConnected) {
+  if (keepHold.due(btn_states[transport::kKeepSwitch] == LOW, now) && isConnected) {
+    std::lock_guard<std::mutex> lock(sendMux);
     transport::keep(MIDI, transportChannel);
-    drawChar('K');
-    vTaskDelay(500/portTICK_PERIOD_MS);
-    drawScene();
+    screen.flash({Picture::Letter, 'K'}, now, 500);
   }
+
+  for (int i = 0; i < 6; i++) digitalWrite(led_pins[i], lights[i].running(now));
+  show(screen.at(now, sceneNumber));
+}
+
+// SW0/SW1 step through stored scenes and replay them; with an empty store they
+// send next and previous. SW2-SW5 send fixed transport CCs to AUM.
+void press(int sw, uint32_t now) {
+  if (sw == transport::kKeepSwitch) keepHold.press(now);
+  if (!isConnected) {
+    screen.flash({Picture::Frown, 0}, now, 500);
+    for (Countdown &light : lights) light.start(now, 100);
+    return;
+  }
+  lights[sw].start(now, 250);
+  const bool stored = sceneNumber != 0;
+  if (sw < 2 && stored) {
+    sceneSteps += sw == 0 ? 1 : -1;
+  } else {
+    std::lock_guard<std::mutex> lock(sendMux);
+    transport::press(MIDI, sw, transportChannel, stored);
+  }
+}
+
+// A smile and the blue LEDs when a host connects, a frown and the red ones when
+// it is gone.
+void showConnection(uint32_t now) {
+  static bool shown = false;
+  if (isConnected == shown) return;
+  shown = !shown;
+  screen.flash({shown ? Picture::Smile : Picture::Frown, 0}, now, 1000);
+  const int pair = shown ? 4 : 0;
+  lights[pair].start(now, 250);
+  lights[pair + 1].start(now, 250);
 }
 
 // --- WiFi / OTA -------------------------------------------------------------
@@ -447,7 +461,7 @@ void maybeSetupWiFi(bool startPortal) {
     return;
   }
 
-  drawChar('w');
+  show({Picture::Letter, 'w'});
 
   // 1. Known networks from the build (home, practice room, ...). WiFiMulti
   //    scans and joins the strongest reachable one, so the same firmware roams
@@ -488,7 +502,7 @@ void maybeSetupWiFi(bool startPortal) {
 
 void startConfigPortal() {
   Serial.println("Starting WiFi config portal (AP THREE)...");
-  drawChar('P');
+  show({Picture::Letter, 'P'});
 
   WiFiManager wm;
   wm.setConfigPortalTimeout(180); // give up after 3 min, fall back to BLE-only
@@ -512,10 +526,10 @@ void setupOTA() {
 
   ArduinoOTA.onStart([]() {
     otaInProgress = true;
-    drawChar('U');
+    show({Picture::Letter, 'U'});
   });
   ArduinoOTA.onEnd([]() {
-    drawChar('D');
+    show({Picture::Letter, 'D'});
   });
   ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
     // Cheap heartbeat on the builtin LED during the flash.
@@ -523,7 +537,7 @@ void setupOTA() {
   });
   ArduinoOTA.onError([](ota_error_t error) {
     otaInProgress = false;
-    drawChar('E');
+    screen.flash({Picture::Letter, 'E'}, millis(), 2000);
   });
 
   ArduinoOTA.begin();
@@ -536,8 +550,9 @@ void setupOTA() {
 // (see data/scenes/README.md) and pushes it here. Endpoints:
 //
 //   GET    /            -> plain-text status (BLE links and bonds, scene count + names)
-//   GET    /ble         -> plain-text BLE report: uptime, reset reason, bonded
-//                          addresses and the recent link events
+//   GET    /ble         -> plain-text BLE report: uptime, this start's reset
+//                          codes and all starts by reason, bonded addresses
+//                          and the recent link events
 //   GET    /scenes      -> JSON array of {id,name,bank,events} currently loaded
 //   POST   /scenes      -> body is one compiled scene JSON; stored + hot-reloaded
 //                          (?id=<stem> overrides the filename, else the body "id")
@@ -590,6 +605,7 @@ void handleHttpPostScene() {
   String err;
   lockScenes();
   bool ok = sceneStore.save(id, body, err);
+  updateSceneNumber();
   size_t total = sceneStore.count();
   unlockScenes();
 
@@ -609,6 +625,7 @@ void handleHttpDeleteScene() {
   String id = httpServer.arg("id");
   lockScenes();
   bool ok = sceneStore.remove(id);
+  updateSceneNumber();
   size_t total = sceneStore.count();
   unlockScenes();
 
@@ -641,34 +658,13 @@ void setupHTTP() {
 */
 void readCB(void *parameter) {
   for (;;) {
-    MIDI.read(); 
+    MIDI.read();
+    if (const int steps = sceneSteps.exchange(0)) {
+      lockScenes();
+      selectScene(currentScene + steps);
+      unlockScenes();
+    }
     vTaskDelay(1 / portTICK_PERIOD_MS); //Feed the watchdog of FreeRTOS.
-  }
-  vTaskDelay(1);
-}
-
-bool scenesStored() {
-  lockScenes();
-  const bool stored = !sceneStore.empty();
-  unlockScenes();
-  return stored;
-}
-
-void pressTransport(int sw, byte led, bool stored) {
-  if (isConnected) {
-    transport::press(MIDI, sw, transportChannel, stored);
-    digitalWrite(led, HIGH);
-    vTaskDelay(250/portTICK_PERIOD_MS);
-    digitalWrite(led, LOW);
-  } else {
-    drawFrown();
-
-    blinkAllLEDs(10);
-    vTaskDelay(10/portTICK_PERIOD_MS);
-    blinkAllLEDs(10);
-
-    vTaskDelay(500/portTICK_PERIOD_MS);
-    drawScene();
   }
 }
 
@@ -677,30 +673,38 @@ void pressTransport(int sw, byte led, bool stored) {
 // Emit a compiled scene's ordered events over BLE-MIDI. The mcp server has
 // already resolved ordering (PC before CC) and settle windows into per-event
 // delays, so this is a faithful, dumb player.
+void sendMidi(const scenes::Event &ev) {
+  std::lock_guard<std::mutex> lock(sendMux);
+  switch (ev.type) {
+    case scenes::EventType::CC:
+      MIDI.sendControlChange(ev.data1, ev.data2, ev.channel);
+      break;
+    case scenes::EventType::ProgramChange:
+      MIDI.sendProgramChange(ev.data1, ev.channel);
+      break;
+    case scenes::EventType::NoteOn:
+      MIDI.sendNoteOn(ev.data1, ev.data2, ev.channel);
+      break;
+    case scenes::EventType::NoteOff:
+      MIDI.sendNoteOff(ev.data1, ev.data2, ev.channel);
+      break;
+    case scenes::EventType::SysEx:
+      if (!ev.sysex.empty()) {
+        // bytes include the F0..F7 boundaries -> ArrayContainsBoundaries=true
+        MIDI.sendSysEx(ev.sysex.size(), ev.sysex.data(), true);
+      }
+      break;
+    case scenes::EventType::Osc:
+      break;
+  }
+}
+
 void replayScene(const scenes::Scene &sc) {
   for (const scenes::Event &ev : sc.events) {
-    switch (ev.type) {
-      case scenes::EventType::CC:
-        MIDI.sendControlChange(ev.data1, ev.data2, ev.channel);
-        break;
-      case scenes::EventType::ProgramChange:
-        MIDI.sendProgramChange(ev.data1, ev.channel);
-        break;
-      case scenes::EventType::NoteOn:
-        MIDI.sendNoteOn(ev.data1, ev.data2, ev.channel);
-        break;
-      case scenes::EventType::NoteOff:
-        MIDI.sendNoteOff(ev.data1, ev.data2, ev.channel);
-        break;
-      case scenes::EventType::SysEx:
-        if (!ev.sysex.empty()) {
-          // bytes include the F0..F7 boundaries -> ArrayContainsBoundaries=true
-          MIDI.sendSysEx(ev.sysex.size(), ev.sysex.data(), true);
-        }
-        break;
-      case scenes::EventType::Osc:
-        sendOsc(ev);
-        break;
+    if (ev.type == scenes::EventType::Osc) {
+      sendOsc(ev);
+    } else {
+      sendMidi(ev);
     }
     if (ev.delayMs > 0) {
       vTaskDelay(ev.delayMs / portTICK_PERIOD_MS);
@@ -780,35 +784,24 @@ void sendOsc(const scenes::Event &ev) {
   Serial.println(ev.oscPort);
 }
 
-void replaySelected() {
-  const scenes::Scene *sc = sceneStore.at(currentScene);
-  if (sc == nullptr) return;
-  if (!isConnected) {
-    // can't reach AUM; flash a frown like a failed transport press
-    drawFrown();
-    blinkAllLEDs(10);
-    vTaskDelay(500/portTICK_PERIOD_MS);
-    drawScene();
-    return;
-  }
+// Move the cursor to a scene (clamped) and replay it. Triggered by the foot
+// (SW0/SW1) and by inbound MIDI from AUM; runs in the MIDI task.
+void selectScene(int index) {
+  const int n = sceneStore.count();
+  if (n == 0) return;
+  currentScene = constrain(index, 0, n - 1);
+  updateSceneNumber();
+  const scenes::Scene &scene = *sceneStore.at(currentScene);
+  if (!isConnected) return;
   Serial.print("scene: replay ");
-  Serial.println(sc->name);
-  replayScene(*sc);
+  Serial.println(scene.name);
+  replayScene(scene);
 }
 
-// Move the cursor to a scene (clamped) and optionally replay it. Triggered both
-// by the foot (SW0/SW1) and by inbound MIDI from AUM.
-void selectScene(int index, bool replay) {
-  size_t n = sceneStore.count();
-  if (n == 0) {
-    drawScene();
-    return;
-  }
-  if (index < 0) index = 0;
-  if (index >= (int)n) index = (int)n - 1;
-  currentScene = index;
-  drawScene();
-  if (replay) replaySelected();
+// Call with the scenes locked, after the store or the cursor changed.
+void updateSceneNumber() {
+  currentScene = constrain(currentScene, 0, max<int>(sceneStore.count(), 1) - 1);
+  sceneNumber = sceneStore.empty() ? 0 : sceneStore.displayDigit(currentScene);
 }
 
 bool buttonPressed(int i) {
@@ -832,114 +825,32 @@ bool buttonPressed(int i) {
   return false;
 }
 
-void blinkLEDRed1(int ms) {
-  digitalWrite(led_pins[0], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[0], LOW);
-}
-
-void blinkLEDRed2(int ms) {
-  digitalWrite(led_pins[1], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[1], LOW);
-}
-
-void blinkLEDGreen1(int ms) {
-  digitalWrite(led_pins[2], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[2], LOW);
-}
-
-void blinkLEDGreen2(int ms) {
-  digitalWrite(led_pins[3], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[3], LOW);
-}
-
-void blinkLEDBlue1(int ms) {
-  digitalWrite(led_pins[4], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[4], LOW);
-}
-
-void blinkLEDBlue2(int ms) {
-  digitalWrite(led_pins[5], HIGH);
-  vTaskDelay(ms/portTICK_PERIOD_MS);
-  digitalWrite(led_pins[5], LOW);
-}
-
-void blinkLEDBlue(int ms) {
-  blinkLEDBlue1(ms);
-  blinkLEDBlue2(ms);
-}
-
-void blinkLEDGreen(int ms) {
-  blinkLEDGreen1(ms);
-  blinkLEDGreen2(ms);
-}
-
-void blinkLEDRed(int ms) {
-  blinkLEDRed1(ms);
-  blinkLEDRed2(ms);
-}
-
-void blinkAllLEDs(int ms) {
-  blinkLEDBlue(ms);
-  blinkLEDGreen(ms);
-  blinkLEDRed(ms);
-}
-
-void clearMatrix() {
-  matrix.clear();
-  matrix.writeDisplay();
-}
-
-// Show the current scene's display digit (1..9). A dash means the store is
-// empty (no scenes pushed yet).
-void drawScene() {
-  if (greeting.load()) return;
-  matrix.clear();
-  lockScenes();
-  bool empty = sceneStore.empty();
-  uint8_t d = empty ? 0 : sceneStore.displayDigit(currentScene);
-  unlockScenes();
-  if (empty) {
-    matrix.drawChar(1, 1, '-', 1, 0, 1);
-  } else {
-    matrix.drawChar(1, 1, d + 48, 1, 0, 1);
+// Draws a picture when it is another one than before. A number has its corner lit
+// on channel 1 (legacy).
+void show(Picture picture) {
+  static Picture shown{Picture::Letter, 0};
+  if (picture == shown) return;
+  shown = picture;
+  switch (picture.kind) {
+    case Picture::Smile: drawBitmap(smile_bmp); break;
+    case Picture::Frown: drawBitmap(frown_bmp); break;
+    case Picture::Letter:
+      matrix.clear();
+      matrix.drawChar(1, 1, picture.value, 1, 0, 1);
+      matrix.writeDisplay();
+      break;
+    case Picture::Number:
+      matrix.clear();
+      // The font starts at (1,1) and leaves the corner free.
+      matrix.drawChar(1, 1, picture.value > 0 ? '0' + picture.value : '-', 1, 0, 1);
+      if (transportChannel == transport::channel(true)) matrix.drawPixel(0, 0, LED_ON);
+      matrix.writeDisplay();
+      break;
   }
-  // The scene font starts at (1,1). Keep the corner lit in legacy mode
-  // even when BLE reconnects or the selected scene changes.
-  if (transportChannel == transport::channel(true)) matrix.drawPixel(0, 0, LED_ON);
-  matrix.writeDisplay();
 }
 
-void drawChar(char c) {
+void drawBitmap(const uint8_t *rows) {
   matrix.clear();
-  matrix.drawChar(1, 1, c, 1, 0, 1);
-  matrix.writeDisplay();
-}
-
-void drawSmile() {
-  matrix.clear();
-  matrix.drawBitmap(0, 0, smile_bmp, 8, 8, LED_ON);
-  matrix.writeDisplay();
-}
-
-void drawWink() {
-  matrix.clear();
-  matrix.drawBitmap(0, 0, wink_bmp, 8, 8, LED_ON);
-  matrix.writeDisplay();
-}
-
-void drawFrown() {
-  matrix.clear();
-  matrix.drawBitmap(0, 0, frown_bmp, 8, 8, LED_ON);
-  matrix.writeDisplay();
-}
-
-void drawHeart() {
-  matrix.clear();
-  matrix.drawBitmap(0, 0, heart_bmp, 8, 8, LED_ON);
+  matrix.drawBitmap(0, 0, rows, 8, 8, LED_ON);
   matrix.writeDisplay();
 }

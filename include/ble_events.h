@@ -12,7 +12,7 @@ namespace bleevents {
 // Starts recording. Call once, after NimBLE is up (MIDI.begin()).
 void begin();
 
-// The report: uptime, reset reason, bonds, then the events, oldest first.
+// The report: uptime, starts, bonds, then the events, oldest first.
 String report();
 
 }  // namespace bleevents

@@ -86,6 +86,35 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
   the one command, for example from a password manager. An upload without
   them is refused.
 
+## Starts
+
+`GET /ble` on the pedal's address names why it started, and counts all its
+starts by reason, kept over power-offs and updates. `esp_reset_reason()` alone
+can't tell a slow start from a hang while playing; the raw code of core 0 can:
+
+| Reason | Raw code | What happened |
+|---|---|---|
+| 1 | 1 `POWERON_RESET` | switched on, the first try worked |
+| 7 | 16 `RTCWDT_RTC_RESET` | switched on, but a try hung before the firmware ran; the watchdog that guards the start reset the chip and the next try worked |
+| 7 | 9 `RTCWDT_SYS_RESET` | it hung on the way into a restart or while handling a crash |
+| 5, 6 | 12 `SW_CPU_RESET` | the running program hung |
+| 4 | 12 `SW_CPU_RESET` | the running program crashed |
+| 3 | 12 `SW_CPU_RESET` | a restart it asked for, as after an update |
+| 9 | any | the supply voltage fell too low |
+
+Core 0 starts core 1, so core 1 mostly says 14 `EXT_CPU_RESET`.
+
+On chip revisions before v3.0 a first try can hang because the chip reads its
+flash before that is ready
+([erratum](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/esp32/reset-watchdog-reset-due-to-flash-startup-time.html));
+`GET /ble` names the revision. No update changes that: the chip's ROM does it,
+before anything from the flash runs. The ROM's own watchdog ends such a try
+after about a second. A try that takes nine got as far as the bootloader, which
+only a USB flash replaces; an update over the network writes the app alone.
+
+Don't hold SW2 while switching on: its pin then starts the chip's serial
+loader, and the pedal stays dark until it is switched off and on again.
+
 Material:
 
  * Aluminium box (1590DD)
