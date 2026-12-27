@@ -9,10 +9,13 @@
 namespace bleevents {
 namespace {
 
+// Not from NimBLE's list of link events: the host read a value.
+constexpr uint8_t kRead = 200;
+
 struct Entry {
   uint32_t ms;
   uint8_t type;
-  int value;        // status, reason, MTU or notify flag, depending on type
+  int value;        // status, reason, MTU, notify flag or what was read
   bool haveLink;    // peer, ota and sec_state below are set
   ble_addr_t peer;  // identity address
   ble_addr_t ota;   // over-the-air address
@@ -101,8 +104,43 @@ int onGapEvent(ble_gap_event *event, void *) {
   return 0;
 }
 
+// Notes each read of a characteristic and hands reads and writes on to the
+// callbacks it had. What was read is the characteristic's 16-bit UUID, 0 for
+// MIDI, whose UUID is a long one.
+class ReadLog : public NimBLECharacteristicCallbacks {
+ public:
+  explicit ReadLog(NimBLECharacteristic *of)
+      : before(of->getCallbacks()),
+        what(of->getUUID().bitSize() == 16 ? of->getUUID().getNative()->u16.value
+                                           : 0) {}
+
+  void onRead(NimBLECharacteristic *c) override { before->onRead(c); }
+  void onRead(NimBLECharacteristic *c, ble_gap_conn_desc *link) override {
+    record(kRead, what, link->conn_handle, link);
+    before->onRead(c, link);
+  }
+  void onWrite(NimBLECharacteristic *c) override { before->onWrite(c); }
+  void onWrite(NimBLECharacteristic *c, ble_gap_conn_desc *link) override {
+    before->onWrite(c, link);
+  }
+
+ private:
+  NimBLECharacteristicCallbacks *before;
+  int what;
+};
+
+void logReads(const char *serviceUuid) {
+  NimBLEService *service =
+      NimBLEDevice::getServer()->getServiceByUUID(serviceUuid);
+  if (service == nullptr) return;
+  for (NimBLECharacteristic *c : service->getCharacteristics()) {
+    c->setCallbacks(new ReadLog(c));
+  }
+}
+
 const char *eventName(uint8_t type) {
   switch (type) {
+    case kRead: return "read";
     case BLE_GAP_EVENT_CONNECT: return "connect";
     case BLE_GAP_EVENT_DISCONNECT: return "disconnect";
     case BLE_GAP_EVENT_ENC_CHANGE: return "encryption";
@@ -133,7 +171,11 @@ String seconds(uint32_t ms) {
 
 }  // namespace
 
-void begin() { NimBLEDevice::setCustomGapHandler(onGapEvent); }
+void begin() {
+  NimBLEDevice::setCustomGapHandler(onGapEvent);
+  logReads("180A");                                  // Device Information
+  logReads("03b80e5a-ede8-4b33-a751-6ce34ec4c700");  // MIDI
+}
 
 bool hostListens() { return hostLink.listens(); }
 

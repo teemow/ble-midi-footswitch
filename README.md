@@ -117,7 +117,9 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 - To set/change WiFi: **hold SW0 (upper red) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
 - On WiFi, `GET /` shows links, set and place, and `GET /ble` the
-  recent link events and [the starts](#starts).
+  recent link events, what the host read and [the starts](#starts).
+  `read 0x0` is the MIDI value: a host reads it when it takes the pedal for
+  MIDI. A connected link alone doesn't say that.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
 - The captive-portal and OTA passwords and the known WiFi networks are kept
   out of this repo and out of files: the build reads them from environment

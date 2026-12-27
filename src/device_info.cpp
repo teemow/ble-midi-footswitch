@@ -2,6 +2,8 @@
 
 #include <NimBLEDevice.h>
 
+#include <string>
+
 #include "fw_version.h"
 
 namespace deviceinfo {
@@ -9,8 +11,10 @@ namespace deviceinfo {
 namespace {
 
 void addString(NimBLEService *service, uint16_t uuid, const char *value) {
+  // As a string: given a const char *, NimBLE's setValue() stores the pointer,
+  // not the text, and the central reads four bytes of garbage.
   service->createCharacteristic(NimBLEUUID(uuid), NIMBLE_PROPERTY::READ)
-      ->setValue(value);
+      ->setValue(std::string(value));
 }
 
 }  // namespace
