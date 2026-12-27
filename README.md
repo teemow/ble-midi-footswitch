@@ -86,6 +86,9 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
   `THREEFOOT_WIFI_NETWORKS`; see `scripts/secrets_from_env.py`). Set them for
   the one command, for example from a password manager. An upload without
   them is refused.
+- For an upload over WiFi the pedal fetches the image from your computer, on
+  TCP port 3233: set `THREEFOOT_HOST_IP` to the computer's address on the
+  pedal's network. Without it such an upload is refused.
 
 ## Starts
 
