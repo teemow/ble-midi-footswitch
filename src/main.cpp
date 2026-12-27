@@ -93,7 +93,8 @@ static const size_t kWifiNetworkCount =
 // above. Lets one firmware roam between locations without reconfiguration.
 WiFiMulti wifiMulti;
 
-bool wifiReady = false;
+// OTA and HTTP are up: from then on loop() serves them.
+std::atomic<bool> wifiReady{false};
 bool otaInProgress = false;
 
 // Continuos Read function (See FreeRTOS multitasks)
@@ -216,7 +217,7 @@ void showConnection(uint32_t now);
 void setupOTA();
 void setupHTTP();
 void startConfigPortal();
-void maybeSetupWiFi(bool startPortal);
+void joinWiFi(void *);
 
 // One status line for the HTTP root: how many centrals are connected, how many
 // of those links are encrypted, and how many bonds NVS holds. A bond that
@@ -364,7 +365,7 @@ void setup() {
   delay(1000);
   drawBitmap(heart_bmp);
   // Sample after boot, while the greeting is visible. Consume this press
-  // so holding SW1 through WiFi setup cannot replay the previous scene.
+  // so holding SW1 a little longer cannot replay the previous scene.
   const bool held = digitalRead(btn_pins[1]) == LOW;
   delay(1000);
   const bool stillHeld = digitalRead(btn_pins[1]) == LOW;
@@ -387,10 +388,14 @@ void setup() {
   }
   delay(1500);
 
-  // WiFi + OTA. If the portal was requested, that path blocks here (by design)
-  // until the user finishes provisioning; otherwise it is a short best-effort
-  // connect and we fall through to BLE-only if it fails.
-  maybeSetupWiFi(portalRequested);
+  // The portal blocks here (by design) until the user finishes provisioning.
+  // A known network is joined in a task of its own: where there is none, that
+  // takes ten seconds or more, and the switches don't wait for it.
+  if (portalRequested) {
+    startConfigPortal();
+  } else {
+    xTaskCreatePinnedToCore(joinWiFi, "WIFI", 8192, NULL, 1, NULL, 1);
+  }
 }
 
 void loop() {
@@ -453,15 +458,8 @@ void showConnection(uint32_t now) {
 
 // --- WiFi / OTA -------------------------------------------------------------
 
-void maybeSetupWiFi(bool startPortal) {
+void joinWiFi(void *) {
   WiFi.mode(WIFI_STA);
-
-  if (startPortal) {
-    startConfigPortal();
-    return;
-  }
-
-  show({Picture::Letter, 'w'});
 
   // 1. Known networks from the build (home, practice room, ...). WiFiMulti
   //    scans and joins the strongest reachable one, so the same firmware roams
@@ -487,33 +485,35 @@ void maybeSetupWiFi(bool startPortal) {
   }
 
   if (connected) {
-    wifiReady = true;
     Serial.print("WiFi connected: ");
     Serial.print(WiFi.SSID());
     Serial.print(" @ ");
     Serial.println(WiFi.localIP());
     setupOTA();
     setupHTTP();
+    wifiReady = true;
   } else {
     Serial.println("WiFi not connected (BLE-only). Hold SW0 at boot to configure.");
     WiFi.disconnect(true);   // free the radio for BLE if we are not using WiFi
   }
+  vTaskDelete(NULL);
 }
 
 void startConfigPortal() {
   Serial.println("Starting WiFi config portal (AP THREE)...");
   show({Picture::Letter, 'P'});
+  WiFi.mode(WIFI_STA);
 
   WiFiManager wm;
   wm.setConfigPortalTimeout(180); // give up after 3 min, fall back to BLE-only
   bool ok = wm.startConfigPortal(AP_SSID, AP_PASSWORD);
 
   if (ok && WiFi.status() == WL_CONNECTED) {
-    wifiReady = true;
     Serial.print("WiFi configured + connected: ");
     Serial.println(WiFi.localIP());
     setupOTA();
     setupHTTP();
+    wifiReady = true;
   } else {
     Serial.println("Config portal timed out; continuing BLE-only.");
     WiFi.disconnect(true);

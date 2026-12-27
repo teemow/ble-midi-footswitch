@@ -74,8 +74,9 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 
 ## WiFi / OTA
 
-- On boot the device makes a best-effort WiFi connect with saved credentials; if
-  that fails it runs **BLE-only** (the live path is never blocked).
+- After its greeting the device joins a known WiFi network in the background;
+  the switches don't wait for it. Where there is none it gives up and runs
+  **BLE-only** until it is switched on again.
 - To set/change WiFi: **hold SW0 (bank-up) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
