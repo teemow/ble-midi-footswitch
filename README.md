@@ -76,7 +76,8 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 
 - After its greeting the device joins a known WiFi network in the background;
   the switches don't wait for it. Where there is none it gives up and runs
-  **BLE-only** until it is switched on again.
+  **BLE-only** until it is switched on again, and so it does when the network
+  goes away later.
 - To set/change WiFi: **hold SW0 (bank-up) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
@@ -87,8 +88,7 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
   the one command, for example from a password manager. An upload without
   them is refused.
 - For an upload over WiFi the pedal fetches the image from your computer, on
-  TCP port 3233: set `THREEFOOT_HOST_IP` to the computer's address on the
-  pedal's network. Without it such an upload is refused.
+  TCP port 3233: a firewall there has to let it in.
 
 ## Starts
 
@@ -101,12 +101,16 @@ can't tell a slow start from a hang while playing; the raw code of core 0 can:
 | 1 | 1 `POWERON_RESET` | switched on, the first try worked |
 | 7 | 16 `RTCWDT_RTC_RESET` | switched on, but a try hung before the firmware ran; the watchdog that guards the start reset the chip and the next try worked |
 | 7 | 9 `RTCWDT_SYS_RESET` | it hung on the way into a restart or while handling a crash |
-| 5, 6 | 12 `SW_CPU_RESET` | the running program hung |
+| 5, 6 | 12 `SW_CPU_RESET` | the running program hung with its interrupts off, or in Bluetooth or WiFi |
 | 4 | 12 `SW_CPU_RESET` | the running program crashed |
 | 3 | 12 `SW_CPU_RESET` | a restart it asked for, as after an update |
 | 9 | any | the supply voltage fell too low |
 
 Core 0 starts core 1, so core 1 mostly says 14 `EXT_CPU_RESET`.
+
+No watchdog guards the loop that reads the switches and draws. A hang there
+restarts nothing: the pedal stays frozen until it is switched off, and the start
+after it counts as a normal one.
 
 On chip revisions before v3.0 a first try can hang because the chip reads its
 flash before that is ready

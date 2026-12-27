@@ -1,4 +1,4 @@
-"""Secrets and the upload address for the footswitch, from the environment.
+"""Build-time secrets for the footswitch, taken from the environment.
 
 The passwords and WiFi networks never live in a file in this repository or
 next to it. Put them in the environment for the one build (for example
@@ -12,9 +12,6 @@ flags for the project's own sources:
   THREEFOOT_OTA_AUTH       optional: the OTA password the device runs now, for
                            the upload that changes it (defaults to
                            THREEFOOT_OTA_PASSWORD)
-  THREEFOOT_HOST_IP        this computer's address on the footswitch's network,
-                           for an upload over WiFi: the footswitch fetches the
-                           image from there
 
 Without them the firmware still compiles, with placeholder passwords and no
 WiFi networks, but uploading that build is refused: the footswitch would drop
@@ -74,15 +71,10 @@ if "upload" in COMMAND_LINE_TARGETS:  # noqa: F821 (provided by SCons)
     if missing:
         fail("refusing to upload without %s" % ", ".join(missing))
     if env.subst("$UPLOAD_PROTOCOL") == "espota":
-        host_ip = environ.get("THREEFOOT_HOST_IP")
-        if not host_ip:
-            fail("refusing to upload over WiFi without THREEFOOT_HOST_IP, "
-                 "this computer's address on the footswitch's network")
         auth = environ.get("THREEFOOT_OTA_AUTH") or values["THREEFOOT_OTA_PASSWORD"]
         # espota's --debug logs every option, the password included.
         flags = [f for f in env["UPLOADERFLAGS"] if f != "--debug"]
         # SCons expands $, so double it after quoting for the shell.
-        flags.append("--host_ip=" + shlex.quote(host_ip))
         flags.append("--auth=" + shlex.quote(auth).replace("$", "$$"))
         env.Replace(UPLOADERFLAGS=flags)
 elif missing:

@@ -1,15 +1,15 @@
 #include <Arduino.h>
 
 // WiFi + OTA (Phase 0). WiFi is best-effort and must never block the live
-// BLE-MIDI path: we try the known networks (home, practice room, ...) with a
-// short timeout, then any captive-portal credential, and only open the portal
-// when SW0 (bank-up) is held at boot. OTA + mDNS come up only when connected.
+// BLE-MIDI path: we try the known networks with a short timeout, then any
+// captive-portal credential, and only open the portal when SW0 (bank-up) is held
+// at boot. OTA + mDNS come up only when connected.
 //
-// Multi-network roaming: the footswitch travels between fixed locations (home,
-// Moritz's practice room, ...). WiFiMulti scans on boot and joins the strongest
-// reachable known AP, so the same firmware works at every location with no
-// reconfiguration. Credentials come from the environment at build time
-// (scripts/secrets_from_env.py), never from a file.
+// Multi-network roaming: the footswitch travels between fixed locations.
+// WiFiMulti scans on boot and joins the strongest reachable known AP, so the
+// same firmware works at every location with no reconfiguration. Credentials
+// come from the environment at build time (scripts/secrets_from_env.py), never
+// from a file.
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <WiFiUdp.h>
@@ -24,6 +24,8 @@
 // bluetooth midi
 #include <BLEMIDI_Transport.h>
 #include <hardware/BLEMIDI_ESP32_NimBLE.h>
+
+#include "button.h"
 
 // Phase 1: on-device compiled-scene store + replay (see include/scene.h).
 #include "scene.h"
@@ -103,13 +105,7 @@ void readCB(void *parameter);
 // Set by the BLE callbacks, shown by loop().
 std::atomic<bool> isConnected{false};
 
-int btn_states[6] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
-int btn_last_states[6] = {HIGH, HIGH, HIGH, HIGH, HIGH, HIGH};
-
-// the following variables are unsigned longs because the time, measured in
-// milliseconds, will quickly become a bigger number than can be stored in an int.
-unsigned long btn_last_debounce_times[6] = {0, 0, 0, 0, 0, 0};
-unsigned long debounceDelay = 30;
+Button buttons[6];
 
 // Scene store + the currently selected scene (index into the store). The old
 // "bank" concept is now a scene cursor: SW0/SW1 step it and replay; inbound MIDI
@@ -211,7 +207,6 @@ void selectScene(int index);
 void updateSceneNumber();
 void drawBitmap(const uint8_t *rows);
 void show(Picture picture);
-bool buttonPressed(int i);
 void press(int sw, uint32_t now);
 void showConnection(uint32_t now);
 void setupOTA();
@@ -374,7 +369,7 @@ void setup() {
   }
   if (stillHeld) {
     // A press that began late still must not replay the previous scene.
-    btn_states[1] = btn_last_states[1] = LOW;
+    buttons[1].ignore();
   }
   Serial.printf("Transport channel %d\n", transportChannel);
   if (transportChannel == transport::channel(true)) {
@@ -411,11 +406,11 @@ void loop() {
   showConnection(now);
 
   for (int i = 0; i < 6; i++) {
-    if (buttonPressed(i)) press(i, now);
+    if (buttons[i].pressed(digitalRead(btn_pins[i]) == LOW, now)) press(i, now);
   }
 
   // Held past the threshold, SW3 also sends keep, once.
-  if (keepHold.due(btn_states[transport::kKeepSwitch] == LOW, now) && isConnected) {
+  if (keepHold.due(buttons[transport::kKeepSwitch].down(), now) && isConnected) {
     std::lock_guard<std::mutex> lock(sendMux);
     transport::keep(MIDI, transportChannel);
     screen.flash({Picture::Letter, 'K'}, now, 500);
@@ -459,6 +454,9 @@ void showConnection(uint32_t now) {
 // --- WiFi / OTA -------------------------------------------------------------
 
 void joinWiFi(void *) {
+  // Left on, the core scans for a lost or missing network for as long as the
+  // pedal is on, beside Bluetooth on the same radio.
+  WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
 
   // 1. Known networks from the build (home, practice room, ...). WiFiMulti
@@ -505,6 +503,7 @@ void startConfigPortal() {
   WiFi.mode(WIFI_STA);
 
   WiFiManager wm;
+  wm.setWiFiAutoReconnect(false);  // as in joinWiFi()
   wm.setConfigPortalTimeout(180); // give up after 3 min, fall back to BLE-only
   bool ok = wm.startConfigPortal(AP_SSID, AP_PASSWORD);
 
@@ -802,27 +801,6 @@ void selectScene(int index) {
 void updateSceneNumber() {
   currentScene = constrain(currentScene, 0, max<int>(sceneStore.count(), 1) - 1);
   sceneNumber = sceneStore.empty() ? 0 : sceneStore.displayDigit(currentScene);
-}
-
-bool buttonPressed(int i) {
-  int reading = digitalRead(btn_pins[i]);
-
-  // reset the debouncing timer
-  if (reading != btn_last_states[i]) {
-    btn_last_debounce_times[i] = millis();
-  }
-  btn_last_states[i] = reading;
-
-  if ((millis() - btn_last_debounce_times[i]) > debounceDelay) {
-    if (reading != btn_states[i]) {
-      btn_states[i] = reading;
-
-      if (btn_states[i] == LOW) {
-        return true;
-      }
-    }
-  }
-  return false;
 }
 
 // Draws a picture when it is another one than before. A number has its corner lit
