@@ -317,7 +317,9 @@ void held(int sw, bool connected, uint32_t now) {
   }
   if (sw > 1) return;
 
-  const stage::Song *song = pedal.step(sw == 0 ? 1 : -1, connected, now);
+  // Not the loop's now: a song the host opened since then would count as long
+  // loaded.
+  const stage::Song *song = pedal.step(sw == 0 ? 1 : -1, connected, millis());
   if (song == nullptr) {
     screen.flash({Picture::Number, 0}, now, 500);
     return;

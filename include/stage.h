@@ -87,9 +87,9 @@ class Stage {
       case 0x04:
         return Asked;
       case 0x05:
-        if (args != 1) return Nothing;
+        if (args != 2 || arg[1] > 1) return Nothing;
         goTo(arg[0]);
-        loading_.start(now, kLoadingMs);
+        if (arg[1] == 1) loading_.start(now, kLoadingMs);
         return Told;
       default:
         return Nothing;

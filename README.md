@@ -2,9 +2,9 @@
 
 An ESP32 (Wemos Lolin32) based BLE-MIDI footswitch, the ThreeFoot (codename
 "three"). On stage it takes AUM from song to song by itself:
-[stagebox](https://github.com/teemow/stagebox) gives it the set once, the pedal
-keeps it, and a held switch opens the next or the previous song. Nothing else
-has to run for that, neither an app nor a server.
+stagebox, an app on the iPad, gives it the set once, the pedal keeps it, and a
+held switch opens the next or the previous song. Nothing else has to run for
+that, neither the app nor a server.
 
 ## Switches
 
@@ -64,7 +64,7 @@ message fits a Bluetooth packet of the smallest size.
 | `02` index channel program number | One place, counted from 0: the Program Change that opens its song (channel 0 to 15, program 0 to 127) and the number to show, 1 to 99. |
 | `03` check | The set is complete. The check is the XOR of all bytes after the command in all `02` messages. |
 | `04` | Asks for the state. |
-| `05` index | A finger opened this place on the iPad; `7F`, or a place the set doesn't have: a song that isn't in it. The pedal goes there, waits its 15 s and sends nothing to AUM. |
+| `05` index opened | The place is this one now; `7F`, or a place the set doesn't have: no song of the set is on. The pedal goes there and sends nothing to AUM. Opened is 1 when a finger has just opened the song on the iPad, and the pedal waits its 15 s; 0 when nothing loads. |
 
 | From the pedal | |
 |---|---|
@@ -73,7 +73,8 @@ message fits a Bluetooth packet of the smallest size.
 - A set counts only if every place came and the check fits. Else the pedal
   refuses it and keeps the one it has.
 - A set with the id the pedal already has keeps the place; any other begins with
-  no song on.
+  no song on. So a set that was changed gets a new id, and the host then says
+  with `05` where its song is now.
 - A host sends the messages back to back, without pauses: Bluetooth's flow
   control holds it back while the pedal is busy. After `03` it waits for the
   answer; with 3, or with none within two seconds, it sends the set again from

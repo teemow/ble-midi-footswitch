@@ -48,7 +48,7 @@ Stage withSet(uint8_t count, uint8_t place) {
   Stage pedal;
   assert(sendSet(pedal, 1, count) == stage::SetTaken);
   // Long before the presses of a test, so AUM is done loading.
-  assert(send(pedal, message({0x05, place}), 0u - stage::kLoadingMs) == stage::Told);
+  assert(send(pedal, message({0x05, place, 1}), 0u - stage::kLoadingMs) == stage::Told);
   return pedal;
 }
 
@@ -87,7 +87,7 @@ void whileLoading() {
   assert(pedal.step(1, true, 16000) && pedal.place() == 2);
 
   // A song opened by a finger loads just as long.
-  assert(send(pedal, message({0x05, 4}), 40000) == stage::Told);
+  assert(send(pedal, message({0x05, 4, 1}), 40000) == stage::Told);
   assert(pedal.number() == 5 && !pedal.step(-1, true, 54999) && pedal.step(-1, true, 55000));
 
   // A new set doesn't end the time either: AUM still loads.
@@ -108,11 +108,30 @@ void toldByTheHost() {
 
   // No song of the set, said as 7F or as a place the set doesn't have.
   for (uint8_t place : {0x7F, 5}) {
-    assert(send(pedal, message({0x05, 2})) == stage::Told && pedal.number() == 3);
-    assert(send(pedal, message({0x05, place})) == stage::Told);
+    assert(send(pedal, message({0x05, 2, 1})) == stage::Told && pedal.number() == 3);
+    assert(send(pedal, message({0x05, place, 1})) == stage::Told);
     assert(pedal.place() == stage::kNone && pedal.number() == 0);
     assert(!pedal.step(1, true, 100000));
   }
+
+  // Neither of the two ways to say it.
+  assert(send(pedal, message({0x05, 2})) == stage::Nothing);
+  assert(send(pedal, message({0x05, 2, 2})) == stage::Nothing);
+  assert(pedal.place() == stage::kNone);
+}
+
+// The order of the set was changed while its song is on: a new set, and the
+// place of the song in it. Nothing loads, so the next hold counts at once.
+void placed() {
+  Stage pedal = withSet(5, 2);
+  assert(sendSet(pedal, 2, 5) == stage::SetTaken && !pedal.step(1, true, 1000));
+  assert(send(pedal, message({0x05, 0, 0}), 1000) == stage::Told && pedal.number() == 1);
+  assert(pedal.step(1, true, 1001) && pedal.number() == 2);
+
+  // It doesn't cut short the 15 s of a song that does load.
+  assert(send(pedal, message({0x05, 3, 0}), 2000) == stage::Told);
+  assert(!pedal.step(1, true, 1001 + stage::kLoadingMs - 1) && pedal.number() == 4);
+  assert(pedal.step(1, true, 1001 + stage::kLoadingMs) && pedal.number() == 5);
 }
 
 void sets() {
@@ -127,7 +146,7 @@ void sets() {
   pedal = withSet(5, 2);
   assert(sendSet(pedal, 2, 99) == stage::SetTaken);
   assert(state(pedal, stage::SetTaken) == message({0x41, 1, 0, 2, 99, 0x7F, 2}));
-  send(pedal, message({0x05, 98}));
+  send(pedal, message({0x05, 98, 1}));
   assert(pedal.number() == 99 && pedal.set().songs[98].program == 108);
 
   // The high byte of the id counts too, and an empty set is one.
@@ -142,7 +161,7 @@ void sets() {
   send(pedal, message({0x02, 0, 0, 20, 1}));
   send(pedal, message({0x02, 1, 0, 21, 3}));
   assert(send(pedal, message({0x03, 2 ^ 20 ^ 4 ^ 20 ^ 1 ^ 1 ^ 21 ^ 3})) == stage::SetTaken);
-  send(pedal, message({0x05, 0}), 0);
+  send(pedal, message({0x05, 0, 1}), 0);
   assert(pedal.step(1, true, 20000) && pedal.number() == 3);
   assert(pedal.step(1, true, 40000)->program == 20 && pedal.number() == 4);
 }
@@ -240,6 +259,7 @@ int main() {
   whileLoading();
   notConnected();
   toldByTheHost();
+  placed();
   sets();
   refused();
   restored();

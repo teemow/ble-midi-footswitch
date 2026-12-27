@@ -12,8 +12,7 @@ namespace bleevents {
 // Starts recording. Call once, after NimBLE is up (MIDI.begin()).
 void begin();
 
-// True while what the pedal sends arrives: a host has subscribed to its MIDI and
-// the link is encrypted. NimBLE drops everything before that.
+// True while what the pedal sends arrives (host_link.h).
 bool hostListens();
 
 // The report: uptime, starts, bonds, then the events, oldest first.
