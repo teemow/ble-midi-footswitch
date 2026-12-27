@@ -6,9 +6,10 @@
 // encryption results, repeat pairing, subscriptions) and what the host read,
 // with their time since boot, kept in RAM. GET /ble prints them with the bonds
 // NVS holds, so a power-on shows whether a central tried to reconnect and why a
-// link failed, without a serial cable. By the BLE-MIDI specification a host
-// reads the MIDI value when it takes the pedal for MIDI: "read 0x0". Without it
-// the link may be Bluetooth alone.
+// link failed, without a serial cable. iPadOS reads the maker and the model
+// within about a second of connecting. Whether a host uses the pedal for MIDI
+// can't be seen here, also with the link connected and encrypted: only the
+// host's own MIDI devices show it.
 namespace bleevents {
 
 // Starts recording. Call once, after NimBLE is up (MIDI.begin()).
