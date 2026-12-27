@@ -33,8 +33,9 @@ public:
 
     void write(uint8_t *buffer, size_t length)
     {
-        _characteristic->setValue(buffer, length);
-        _characteristic->notify();
+        // Local change (see lib/README.md): not through setValue(), which holds
+        // what a central writes at the same time.
+        _characteristic->notify(buffer, length);
     }
 
     bool available(byte *pvBuffer)

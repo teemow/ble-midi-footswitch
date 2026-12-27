@@ -3,6 +3,7 @@
 #include <NimBLEDevice.h>
 
 #include "fw_version.h"
+#include "host_link.h"
 #include "starts.h"
 
 namespace bleevents {
@@ -50,6 +51,8 @@ void record(uint8_t type, int value, uint16_t connHandle,
   portEXIT_CRITICAL(&mux);
 }
 
+HostLink hostLink;
+
 int onGapEvent(ble_gap_event *event, void *) {
   switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
@@ -57,10 +60,12 @@ int onGapEvent(ble_gap_event *event, void *) {
              nullptr);
       break;
     case BLE_GAP_EVENT_DISCONNECT:
+      hostLink.disconnected();
       record(event->type, event->disconnect.reason, BLE_HS_CONN_HANDLE_NONE,
              &event->disconnect.conn);
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
+      hostLink.encrypted(event->enc_change.status == 0);
       record(event->type, event->enc_change.status,
              event->enc_change.conn_handle, nullptr);
       break;
@@ -71,6 +76,11 @@ int onGapEvent(ble_gap_event *event, void *) {
       record(event->type, 0, event->identity_resolved.conn_handle, nullptr);
       break;
     case BLE_GAP_EVENT_SUBSCRIBE:
+      // Only MIDI notifies. A host subscribes to "service changed" as well, but
+      // for indications: no change here.
+      if (event->subscribe.prev_notify != event->subscribe.cur_notify) {
+        hostLink.subscribed(event->subscribe.cur_notify);
+      }
       record(event->type, event->subscribe.cur_notify,
              event->subscribe.conn_handle, nullptr);
       break;
@@ -124,6 +134,8 @@ String seconds(uint32_t ms) {
 }  // namespace
 
 void begin() { NimBLEDevice::setCustomGapHandler(onGapEvent); }
+
+bool hostListens() { return hostLink.listens(); }
 
 String report() {
   String out = "firmware: " FW_VERSION "\nuptime: " + seconds(millis()) +

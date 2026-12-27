@@ -1,7 +1,8 @@
 #include "screen.h"
 #include <cassert>
 
-const Picture kSmile{Picture::Smile, 0}, kKeep{Picture::Letter, 'K'}, kThree{Picture::Number, 3};
+const Picture kFrown{Picture::Frown, 0}, kDash{Picture::Number, 0}, kKeep{Picture::Letter, 'K'};
+const Picture kThree{Picture::Number, 3}, kTwelve{Picture::Number, 12};
 
 void countdown() {
   Countdown c;
@@ -22,22 +23,35 @@ void countdown() {
   assert(c.running(0xffffffffu) && c.running(0x80) && !c.running(0x100));
 }
 
+void lasting() {
+  Screen screen;
+  assert(screen.at(0, true, 3) == kThree && screen.at(0, true, 12) == kTwelve);
+  assert(screen.at(0, true, 0) == kDash);
+
+  // No host: the frown for as long as that is so, whatever song is on.
+  for (uint32_t now = 0; now < 100000; now += 100) assert(screen.at(now, false, 3) == kFrown);
+  assert(screen.at(100000, true, 3) == kThree);
+}
+
 void flashes() {
   Screen screen;
-  assert(screen.at(0, 3) == kThree);
+  screen.flash(kDash, 1000, 500);
+  assert(screen.at(1000, true, 3) == kDash && screen.at(1499, true, 3) == kDash);
+  assert(screen.at(1500, true, 3) == kThree);
 
-  screen.flash(kSmile, 1000, 900);
-  assert(screen.at(1000, 3) == kSmile && screen.at(1899, 3) == kSmile);
-  assert(screen.at(1900, 3) == kThree);
+  // Nothing covers the frown.
+  screen.flash(kDash, 2000, 500);
+  assert(screen.at(2100, false, 3) == kFrown && screen.at(2200, true, 3) == kDash);
 
   // The next one takes the place of the one that is still up.
-  screen.flash(kSmile, 3000, 900);
+  screen.flash(kDash, 3000, 500);
   screen.flash(kKeep, 3100, 500);
-  assert(screen.at(3100, 3) == kKeep && screen.at(3599, 3) == kKeep);
-  assert(screen.at(3600, 3) == kThree);
+  assert(screen.at(3100, true, 3) == kKeep && screen.at(3599, true, 3) == kKeep);
+  assert(screen.at(3600, true, 3) == kThree);
 }
 
 int main() {
   countdown();
+  lasting();
   flashes();
 }

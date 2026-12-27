@@ -1,35 +1,32 @@
 #include <Arduino.h>
 
-// WiFi + OTA (Phase 0). WiFi is best-effort and must never block the live
-// BLE-MIDI path: we try the known networks with a short timeout, then any
-// captive-portal credential, and only open the portal when SW0 (bank-up) is held
-// at boot. OTA + mDNS come up only when connected.
+// WiFi + OTA. WiFi is best-effort: we try the known networks with a short
+// timeout, then any captive-portal credential, and only open the portal when SW0
+// (upper red) is held at boot. OTA + mDNS come up only when connected.
 //
-// Multi-network roaming: the footswitch travels between fixed locations.
-// WiFiMulti scans on boot and joins the strongest reachable known AP, so the
-// same firmware works at every location with no reconfiguration. Credentials
-// come from the environment at build time (scripts/secrets_from_env.py), never
-// from a file.
+// The footswitch travels between fixed places. WiFiMulti scans on boot and joins
+// the strongest reachable known AP, so the same firmware works at every one with
+// no reconfiguration. Credentials come from the environment at build time
+// (scripts/secrets_from_env.py), never from a file.
 #include <WiFi.h>
 #include <WiFiMulti.h>
-#include <WiFiUdp.h>
 #include <atomic>
 #include <mutex>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
 #include <WiFiManager.h>
 #include <WebServer.h>
-#include <ArduinoJson.h>
+#include <Preferences.h>
 
 // bluetooth midi
 #include <BLEMIDI_Transport.h>
 #include <hardware/BLEMIDI_ESP32_NimBLE.h>
 
 #include "button.h"
-
-// Phase 1: on-device compiled-scene store + replay (see include/scene.h).
-#include "scene.h"
+#include "digits.h"
+#include "greeting.h"
 #include "screen.h"
+#include "stage.h"
 #include "transport.h"
 
 // Recent BLE link events for GET /ble (see include/ble_events.h).
@@ -46,8 +43,7 @@
 const int led_pins[6] = {26, 25, 14, 27, 13, 12};
 
 // Button pins. SW2 (GPIO0) held while switching on starts the chip's serial
-// loader instead of the firmware, so the red switches carry the startup options
-// (GPIO16 for setup and GPIO17 for channel 1).
+// loader instead of the firmware, so SW0 opens the WiFi portal.
 const int btn_pins[6] = {16, 17, 0, 4, 15, 2};
 
 // The name the footswitch advertises, and its model number.
@@ -76,7 +72,7 @@ static const char *OTA_HOSTNAME = "three";      // -> three.local for espota
 static const char *AP_SSID = "THREE";            // captive portal SSID
 static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 8000;
 
-// Known networks the footswitch should roam between (home, practice room, ...).
+// Known networks the footswitch should roam between.
 // Defined at build time from THREEFOOT_WIFI_NETWORKS as a WIFI_NET(ssid, pass)
 // X-macro, so real SSIDs/passwords stay out of this public repo. Empty without
 // it: the device then relies on a captive-portal credential / the portal itself.
@@ -97,73 +93,35 @@ WiFiMulti wifiMulti;
 
 // OTA and HTTP are up: from then on loop() serves them.
 std::atomic<bool> wifiReady{false};
-bool otaInProgress = false;
-
-// Continuos Read function (See FreeRTOS multitasks)
-void readCB(void *parameter);
-
-// Set by the BLE callbacks, shown by loop().
-std::atomic<bool> isConnected{false};
 
 Button buttons[6];
 
-// Scene store + the currently selected scene (index into the store). The old
-// "bank" concept is now a scene cursor: SW0/SW1 step it and replay; inbound MIDI
-// from AUM selects + replays a scene by its trigger.
-scenes::Store sceneStore;
-int currentScene = 0;
+// The set and the place in it. loop() and the MIDI task both change them, send
+// and save, so all of that happens under stageMux.
+stage::Stage pedal;
+std::mutex stageMux;
 
-// The store is read from the MIDI task (inbound triggers) and the loop task
-// (foot nav + the Phase 2 HTTP push that mutates it). A recursive mutex
-// serialises every access so a push can never reallocate the scene vector while
-// a replay holds a Scene*. Recursive so selectScene()->replaySelected()->draw
-// can each lock without deadlocking. Held briefly except during replay (which
-// only happens at design time / between songs, when no push is in flight).
-SemaphoreHandle_t sceneMux = nullptr;
-inline void lockScenes()   { if (sceneMux) xSemaphoreTakeRecursive(sceneMux, portMAX_DELAY); }
-inline void unlockScenes() { if (sceneMux) xSemaphoreGiveRecursive(sceneMux); }
-
-// A replay holds sceneMux for as long as it takes, so loop() never waits for it:
-// it shows sceneNumber (0: the store is empty) and leaves the steps of the foot
-// to the MIDI task.
-std::atomic<uint8_t> sceneNumber{0};
-std::atomic<int> sceneSteps{0};
-
-// loop() and the MIDI task both send.
-std::mutex sendMux;
-
-// Scene push + introspection over WiFi (Phase 2). Design-time only: the
-// mcp-midi-controller compiles a scene and POSTs it here; live shows are
-// BLE-only. Plain HTTP on the trusted home network, same trust model as OTA.
+// What the pedal runs and holds, over WiFi at home. Plain HTTP on the trusted
+// home network, same trust model as OTA.
 WebServer httpServer(80);
 
-// Phase 3: OSC/UDP to a mixer (the X32) as part of scene replay. Each OSC event
-// in a compiled scene carries its own UDP target (host/port baked from the
-// device binding), so this one socket fans out to whatever the scene addresses.
-// Sends are best-effort and only happen when WiFi is up; the BLE-MIDI live path
-// is never gated on it.
-WiFiUDP oscUdp;
-
-byte transportChannel = transport::channel(false);
-transport::Hold keepHold;
+transport::Hold holds[6];
 
 // Only setup() and then loop() draw and light: a picture or an LED runs on a
 // Countdown, and nothing waits for it.
 Screen screen;
+Greeting greeting;
 Countdown lights[6];
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
 // build flags in platformio.ini so the WEMOS_Matrix_GFX library compiles too.
-#define matrix_row 8
-#define matrix_col 8
-
 #include <Adafruit_GFX.h>
 #include <WEMOS_Matrix_GFX.h>
 
 MLED matrix(7);
 
 static const uint8_t PROGMEM
-  heart_bmp[] = 
+  heart_bmp[] =
   { B00000000,
     B01100110,
     B10011001,
@@ -201,14 +159,14 @@ static const uint8_t PROGMEM
     B00000000 };
 
 // Forward declarations
-void replayScene(const scenes::Scene &sc);
-void sendOsc(const scenes::Event &ev);
-void selectScene(int index);
-void updateSceneNumber();
 void drawBitmap(const uint8_t *rows);
+void drawChar(char c);
 void show(Picture picture);
-void press(int sw, uint32_t now);
-void showConnection(uint32_t now);
+void press(int sw, bool connected, uint32_t now);
+void held(int sw, bool connected, uint32_t now);
+void showConnection(bool connected, uint32_t now);
+void restore();
+void readMidi(void *);
 void setupOTA();
 void setupHTTP();
 void startConfigPortal();
@@ -238,11 +196,8 @@ void setup() {
   starts::count();
   Serial.print(starts::report());
 
-  // Created before the scene store / inbound handlers so every store access is
-  // serialisable from the very first event.
-  sceneMux = xSemaphoreCreateRecursiveMutex();
-
-  matrix.writeDisplay();
+  // Nothing left over from before a restart.
+  show({Picture::Letter, ' '});
 
   // initialize button pins
   for (int i = 0; i < 6; i++) {
@@ -254,7 +209,7 @@ void setup() {
     pinMode(led_pins[i], OUTPUT);
   }
 
-  // Hold SW0 (bank-up, GPIO16) at boot to open the WiFi captive portal.
+  // Hold SW0 (upper red, GPIO16) at boot to open the WiFi captive portal.
   // Sampled before BLE/WiFi come up. Small settle delay for the pull-up.
   delay(50);
   bool portalRequested = (digitalRead(btn_pins[0]) == LOW);
@@ -266,14 +221,7 @@ void setup() {
   deviceinfo::begin(BLE_NAME);
   MIDI.begin(MIDI_CHANNEL_OMNI);
 
-  // Request a larger ATT MTU than the 23-byte BLE default. The NimBLE backend
-  // sends every BLE-MIDI packet as one notify(), so a packet cannot exceed
-  // (MTU - 3) bytes. The SL-2 is driven over BLE with Roland DT1 SysEx, and a
-  // single DT1 frame is up to ~19 bytes (e.g. a 4-nibble SYSTEM TEMPO write) ->
-  // ~22 bytes on the wire once the BLE-MIDI header/timestamps are added, which
-  // overflows the default 20-byte payload and silently truncates the SysEx.
-  // 247 covers any single SL-2 DT1 frame; the central negotiates down if it
-  // cannot support it. NimBLEDevice::init() above has brought NimBLE up.
+  // Room for some twenty messages in one packet, so a set comes in a handful.
   NimBLEDevice::setMTU(247);
   bleevents::begin();
 
@@ -289,99 +237,11 @@ void setup() {
   NimBLEDevice::setSecurityAuth(true /* bond */, false /* MITM */, true /* SC */);
   NimBLEDevice::setSecurityIOCap(BLE_HS_IO_NO_INPUT_OUTPUT);
 
-  BLEMIDI.setHandleConnected([]() {
-    Serial.println("---------CONNECTED---------");
-    isConnected = true;
-  });
-
-  BLEMIDI.setHandleDisconnected([]() {
-    Serial.println("---------NOT CONNECTED---------");
-    isConnected = false;
-  });
-
-  // Inbound MIDI from AUM selects + replays a scene (the live in-song path:
-  // AUM sends one message, "three" expands it into the scene's outgoing MIDI).
-  MIDI.setHandleProgramChange([](byte channel, byte program) {
-    lockScenes();
-    int i = sceneStore.matchProgramChange(channel, program);
-    if (i >= 0) selectScene(i);
-    unlockScenes();
-  });
-
-  MIDI.setHandleControlChange([](byte channel, byte cc, byte value) {
-    lockScenes();
-    int i = sceneStore.matchControlChange(channel, cc, value);
-    if (i >= 0) selectScene(i);
-    unlockScenes();
-  });
-
-  MIDI.setHandleNoteOn([](byte channel, byte note, byte velocity) {
-    digitalWrite(LED_BUILTIN, LOW);
-    lockScenes();
-    int i = sceneStore.matchNoteOn(channel, note);
-    if (i >= 0) selectScene(i);
-    unlockScenes();
-  });
-
-  MIDI.setHandleNoteOff([](byte channel, byte note, byte velocity) {
-    digitalWrite(LED_BUILTIN, HIGH);
-  });
-
-  // Mount the scene store (LittleFS /scenes). Best-effort: a missing/empty store
-  // just means no scenes to replay yet (the mcp server pushes them in Phase 2).
-  lockScenes();
-  sceneStore.begin();
-  updateSceneNumber();
-  unlockScenes();
-
-  //See FreeRTOS for more multitask info
-  xTaskCreatePinnedToCore(
-    readCB,
-    "MIDI-READ",
-    4096,   // headroom: inbound handlers now drive scene replay from this task
-    NULL,
-    1,
-    NULL,
-    1); //Core0 or Core1
+  restore();
+  xTaskCreatePinnedToCore(readMidi, "MIDI-READ", 4096, NULL, 1, NULL, 1);
 
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
-
-  // Greeting
-  for (int pin : led_pins) {
-    digitalWrite(pin, HIGH);
-    delay(100);
-    digitalWrite(pin, LOW);
-  }
-
-  drawBitmap(smile_bmp);
-  delay(1000);
-  drawBitmap(wink_bmp);
-  delay(1000);
-  drawBitmap(heart_bmp);
-  // Sample after boot, while the greeting is visible. Consume this press
-  // so holding SW1 a little longer cannot replay the previous scene.
-  const bool held = digitalRead(btn_pins[1]) == LOW;
-  delay(1000);
-  const bool stillHeld = digitalRead(btn_pins[1]) == LOW;
-  if (held && stillHeld) {
-    transportChannel = transport::channel(true);
-  }
-  if (stillHeld) {
-    // A press that began late still must not replay the previous scene.
-    buttons[1].ignore();
-  }
-  Serial.printf("Transport channel %d\n", transportChannel);
-  if (transportChannel == transport::channel(true)) {
-    show({Picture::Letter, 'L'});
-  } else {
-    // Decimal 14, leaving E for OTA errors.
-    static const uint8_t PROGMEM fourteen[] = {
-      0x00, 0x44, 0xC5, 0x45, 0x47, 0x41, 0xE1, 0x00
-    };
-    drawBitmap(fourteen);
-  }
-  delay(1500);
 
   // The portal blocks here (by design) until the user finishes provisioning.
   // A known network is joined in a task of its own: where there is none, that
@@ -391,11 +251,12 @@ void setup() {
   } else {
     xTaskCreatePinnedToCore(joinWiFi, "WIFI", 8192, NULL, 1, NULL, 1);
   }
+  greeting.start(millis());
 }
 
 void loop() {
 
-  // Service OTA + the scene-push HTTP server when on WiFi (both non-blocking
+  // Service OTA + the HTTP server when on WiFi (both non-blocking
   // until an update/request actually streams).
   if (wifiReady) {
     ArduinoOTA.handle();
@@ -403,65 +264,128 @@ void loop() {
   }
 
   const uint32_t now = millis();
-  showConnection(now);
+  const bool connected = bleevents::hostListens();
+  showConnection(connected, now);
 
   for (int i = 0; i < 6; i++) {
-    if (buttons[i].pressed(digitalRead(btn_pins[i]) == LOW, now)) press(i, now);
+    if (buttons[i].pressed(digitalRead(btn_pins[i]) == LOW, now)) press(i, connected, now);
+    if (holds[i].due(buttons[i].down(), now)) held(i, connected, now);
   }
 
-  // Held past the threshold, SW3 also sends keep, once.
-  if (keepHold.due(buttons[transport::kKeepSwitch].down(), now) && isConnected) {
-    std::lock_guard<std::mutex> lock(sendMux);
-    transport::keep(MIDI, transportChannel);
-    screen.flash({Picture::Letter, 'K'}, now, 500);
+  const bool greets = greeting.running(now);
+  for (int i = 0; i < 6; i++) {
+    digitalWrite(led_pins[i], lights[i].running(now) || (greets && greeting.led(now) == i));
   }
-
-  for (int i = 0; i < 6; i++) digitalWrite(led_pins[i], lights[i].running(now));
-  show(screen.at(now, sceneNumber));
+  stageMux.lock();
+  const uint8_t number = pedal.number();
+  stageMux.unlock();
+  show(greets ? greeting.picture(now) : screen.at(now, connected, number));
 }
 
-// SW0/SW1 step through stored scenes and replay them; with an empty store they
-// send next and previous. SW2-SW5 send fixed transport CCs to AUM.
-void press(int sw, uint32_t now) {
-  if (sw == transport::kKeepSwitch) keepHold.press(now);
-  if (!isConnected) {
-    screen.flash({Picture::Frown, 0}, now, 500);
+// Every switch sends its CC when pressed, whatever a hold adds.
+void press(int sw, bool connected, uint32_t now) {
+  greeting.end();
+  holds[sw].press(now);
+  if (!connected) {
     for (Countdown &light : lights) light.start(now, 100);
     return;
   }
   lights[sw].start(now, 250);
-  const bool stored = sceneNumber != 0;
-  if (sw < 2 && stored) {
-    sceneSteps += sw == 0 ? 1 : -1;
-  } else {
-    std::lock_guard<std::mutex> lock(sendMux);
-    transport::press(MIDI, sw, transportChannel, stored);
-  }
+  std::lock_guard<std::mutex> lock(stageMux);
+  transport::press(MIDI, sw);
 }
 
-// A smile and the blue LEDs when a host connects, a frown and the red ones when
-// it is gone.
-void showConnection(uint32_t now) {
+// A smile and the blue LEDs when a host connects, the red ones when it is gone.
+void showConnection(bool connected, uint32_t now) {
   static bool shown = false;
-  if (isConnected == shown) return;
-  shown = !shown;
-  screen.flash({shown ? Picture::Smile : Picture::Frown, 0}, now, 1000);
-  const int pair = shown ? 4 : 0;
+  if (connected == shown) return;
+  shown = connected;
+  Serial.println(connected ? "connected" : "not connected");
+  const int pair = connected ? 4 : 0;
   lights[pair].start(now, 250);
   lights[pair + 1].start(now, 250);
+  if (connected) screen.flash({Picture::Smile, 0}, now, 1000);
+}
+
+// --- The set ----------------------------------------------------------------
+
+// Keeps the set and the place over a power-off. NVS leaves alone what didn't
+// change. The place goes first: cut off in between, the old set has no song on
+// rather than a wrong one.
+void save() {
+  Preferences prefs;
+  prefs.begin("stage");
+  prefs.putUChar("place", pedal.place());
+  prefs.putBytes("set", &pedal.set(), pedal.set().size());
+  prefs.end();
+}
+
+void restore() {
+  stage::Set set{};
+  Preferences prefs;
+  prefs.begin("stage", true);
+  const size_t size = prefs.getBytes("set", &set, sizeof set);
+  pedal.restore(set, size, prefs.getUChar("place", stage::kNone));
+  prefs.end();
+}
+
+void answer(stage::Why why) {
+  stage::State message;
+  pedal.state(why, message);
+  MIDI.sendSysEx(sizeof message, message, true /* with F0 and F7 */);
+}
+
+// SW0 and SW1 open the next and the previous song, SW3 sends keep.
+void held(int sw, bool connected, uint32_t now) {
+  std::lock_guard<std::mutex> lock(stageMux);
+  if (sw == transport::kKeepSwitch && connected) {
+    transport::keep(MIDI);
+    screen.flash({Picture::Letter, 'K'}, now, 500);
+  }
+  if (sw > 1) return;
+
+  // Not the loop's now: a song the host opened since then would count as long
+  // loaded.
+  const stage::Song *song = pedal.step(sw == 0 ? 1 : -1, connected, millis());
+  if (song == nullptr) {
+    screen.flash({Picture::Number, 0}, now, 500);
+    return;
+  }
+  MIDI.sendProgramChange(song->program, song->channel + 1);
+  answer(stage::ByFoot);
+  lights[sw].start(now, 500);
+  save();
+}
+
+// The MIDI task: takes what a host sends.
+void readMidi(void *) {
+  stage::Reader reader;
+  for (;;) {
+    while (BLEMIDI.available()) {
+      if (!reader.add(BLEMIDI.read())) continue;
+      std::lock_guard<std::mutex> lock(stageMux);
+      const stage::Why why = pedal.receive(reader.message(), reader.size(), millis());
+      if (why == stage::Nothing) continue;
+      answer(why);
+      if (why == stage::SetTaken || why == stage::Told) save();
+    }
+    vTaskDelay(1);
+  }
 }
 
 // --- WiFi / OTA -------------------------------------------------------------
 
 void joinWiFi(void *) {
+  // Both share one radio, and the host is back within seconds: it goes first.
+  delay(4000);
   // Left on, the core scans for a lost or missing network for as long as the
-  // pedal is on, beside Bluetooth on the same radio.
+  // pedal is on, beside Bluetooth.
   WiFi.setAutoReconnect(false);
   WiFi.mode(WIFI_STA);
 
-  // 1. Known networks from the build (home, practice room, ...). WiFiMulti
-  //    scans and joins the strongest reachable one, so the same firmware roams
-  //    between locations with no reconfiguration.
+  // 1. Known networks from the build. WiFiMulti scans and joins the strongest
+  //    reachable one, so the same firmware roams between locations with no
+  //    reconfiguration.
   bool connected = false;
   if (kWifiNetworkCount > 0) {
     for (size_t i = 0; i < kWifiNetworkCount; i++) {
@@ -524,7 +448,6 @@ void setupOTA() {
   ArduinoOTA.setPassword(OTA_PASSWORD);
 
   ArduinoOTA.onStart([]() {
-    otaInProgress = true;
     show({Picture::Letter, 'U'});
   });
   ArduinoOTA.onEnd([]() {
@@ -535,7 +458,6 @@ void setupOTA() {
     digitalWrite(LED_BUILTIN, (progress / 8192) % 2);
   });
   ArduinoOTA.onError([](ota_error_t error) {
-    otaInProgress = false;
     screen.flash({Picture::Letter, 'E'}, millis(), 2000);
   });
 
@@ -543,97 +465,26 @@ void setupOTA() {
   Serial.println("OTA ready (hostname: three.local)");
 }
 
-// --- Scene push HTTP API (Phase 2) -----------------------------------------
+// --- HTTP -------------------------------------------------------------------
 //
-// The mcp-midi-controller compiles a song's scene into the on-device schema
-// (see data/scenes/README.md) and pushes it here. Endpoints:
-//
-//   GET    /            -> plain-text status (BLE links and bonds, scene count + names)
-//   GET    /ble         -> plain-text BLE report: uptime, this start's reset
-//                          codes and all starts by reason, bonded addresses
-//                          and the recent link events
-//   GET    /scenes      -> JSON array of {id,name,bank,events} currently loaded
-//   POST   /scenes      -> body is one compiled scene JSON; stored + hot-reloaded
-//                          (?id=<stem> overrides the filename, else the body "id")
-//   DELETE /scenes?id=  -> remove a stored scene
+//   GET /     plain-text status: BLE links and bonds, set and place
+//   GET /ble  plain-text BLE report: uptime, this start's reset codes and all
+//             starts by reason, bonded addresses and the recent link events
 //
 // Unauthenticated by design: same trust model as OTA (a private LAN), and the
 // repo is public so no endpoint/credential is baked in here.
 
 void handleHttpRoot() {
-  String body = "three: BLE-MIDI scene player\n";
+  String body = "three: BLE-MIDI footswitch\n";
   body += bleStatus();
-  body += "transport channel: " + String(transportChannel) + "\n";
-  lockScenes();
-  body += "scenes: " + String(sceneStore.count()) + "\n";
-  for (size_t i = 0; i < sceneStore.count(); i++) {
-    const scenes::Scene* sc = sceneStore.at(i);
-    if (sc) body += "  - " + sc->id + " (" + sc->name + ")\n";
-  }
-  unlockScenes();
+  std::lock_guard<std::mutex> lock(stageMux);
+  const stage::Set &set = pedal.set();
+  body += "set: " + String(set.count) + " songs, id " + String(set.idHigh) + " " +
+          String(set.idLow) + "\n";
+  body += pedal.number() == 0 ? String("no song is on\n")
+                              : "song: number " + String(pedal.number()) + ", place " +
+                                    String(pedal.place()) + "\n";
   httpServer.send(200, "text/plain", body);
-}
-
-void handleHttpListScenes() {
-  JsonDocument doc;
-  JsonArray arr = doc.to<JsonArray>();
-  lockScenes();
-  for (size_t i = 0; i < sceneStore.count(); i++) {
-    const scenes::Scene* sc = sceneStore.at(i);
-    if (!sc) continue;
-    JsonObject o = arr.add<JsonObject>();
-    o["id"] = sc->id;
-    o["name"] = sc->name;
-    o["bank"] = sc->bank;
-    o["events"] = sc->events.size();
-  }
-  unlockScenes();
-  String out;
-  serializeJson(doc, out);
-  httpServer.send(200, "application/json", out);
-}
-
-void handleHttpPostScene() {
-  if (!httpServer.hasArg("plain") || httpServer.arg("plain").isEmpty()) {
-    httpServer.send(400, "text/plain", "empty body; POST the scene JSON\n");
-    return;
-  }
-  String id = httpServer.hasArg("id") ? httpServer.arg("id") : String();
-  String body = httpServer.arg("plain");
-
-  String err;
-  lockScenes();
-  bool ok = sceneStore.save(id, body, err);
-  updateSceneNumber();
-  size_t total = sceneStore.count();
-  unlockScenes();
-
-  if (!ok) {
-    httpServer.send(400, "text/plain", "scene rejected: " + err + "\n");
-    return;
-  }
-  httpServer.send(200, "text/plain",
-                  "stored; " + String(total) + " scene(s) loaded\n");
-}
-
-void handleHttpDeleteScene() {
-  if (!httpServer.hasArg("id")) {
-    httpServer.send(400, "text/plain", "missing ?id=<scene>\n");
-    return;
-  }
-  String id = httpServer.arg("id");
-  lockScenes();
-  bool ok = sceneStore.remove(id);
-  updateSceneNumber();
-  size_t total = sceneStore.count();
-  unlockScenes();
-
-  if (!ok) {
-    httpServer.send(404, "text/plain", "no such scene: " + id + "\n");
-    return;
-  }
-  httpServer.send(200, "text/plain",
-                  "removed; " + String(total) + " scene(s) loaded\n");
 }
 
 void setupHTTP() {
@@ -641,194 +492,38 @@ void setupHTTP() {
   httpServer.on("/ble", HTTP_GET, []() {
     httpServer.send(200, "text/plain", bleevents::report());
   });
-  httpServer.on("/scenes", HTTP_GET, handleHttpListScenes);
-  httpServer.on("/scenes", HTTP_POST, handleHttpPostScene);
-  httpServer.on("/scenes", HTTP_DELETE, handleHttpDeleteScene);
   httpServer.begin();
-  Serial.println("HTTP scene API ready on port 80 (POST /scenes)");
+  Serial.println("HTTP ready on port 80");
 }
 
-/**
- * This function is called by xTaskCreatePinnedToCore() to perform a multitask execution.
- * In this task, read() is called every millisecond (approx.).
- * read() function performs connection, reconnection and scan-BLE functions.
- * Call read() method repeatedly to perform a successfull connection with the server 
- * in case connection is lost.
-*/
-void readCB(void *parameter) {
-  for (;;) {
-    MIDI.read();
-    if (const int steps = sceneSteps.exchange(0)) {
-      lockScenes();
-      selectScene(currentScene + steps);
-      unlockScenes();
-    }
-    vTaskDelay(1 / portTICK_PERIOD_MS); //Feed the watchdog of FreeRTOS.
-  }
-}
-
-// --- Scene replay -----------------------------------------------------------
-
-// Emit a compiled scene's ordered events over BLE-MIDI. The mcp server has
-// already resolved ordering (PC before CC) and settle windows into per-event
-// delays, so this is a faithful, dumb player.
-void sendMidi(const scenes::Event &ev) {
-  std::lock_guard<std::mutex> lock(sendMux);
-  switch (ev.type) {
-    case scenes::EventType::CC:
-      MIDI.sendControlChange(ev.data1, ev.data2, ev.channel);
-      break;
-    case scenes::EventType::ProgramChange:
-      MIDI.sendProgramChange(ev.data1, ev.channel);
-      break;
-    case scenes::EventType::NoteOn:
-      MIDI.sendNoteOn(ev.data1, ev.data2, ev.channel);
-      break;
-    case scenes::EventType::NoteOff:
-      MIDI.sendNoteOff(ev.data1, ev.data2, ev.channel);
-      break;
-    case scenes::EventType::SysEx:
-      if (!ev.sysex.empty()) {
-        // bytes include the F0..F7 boundaries -> ArrayContainsBoundaries=true
-        MIDI.sendSysEx(ev.sysex.size(), ev.sysex.data(), true);
-      }
-      break;
-    case scenes::EventType::Osc:
-      break;
-  }
-}
-
-void replayScene(const scenes::Scene &sc) {
-  for (const scenes::Event &ev : sc.events) {
-    if (ev.type == scenes::EventType::Osc) {
-      sendOsc(ev);
-    } else {
-      sendMidi(ev);
-    }
-    if (ev.delayMs > 0) {
-      vTaskDelay(ev.delayMs / portTICK_PERIOD_MS);
-    }
-  }
-}
-
-// --- OSC/UDP (Phase 3) ------------------------------------------------------
-//
-// Minimal OSC 1.0 encoder: an address pattern, a comma-led type-tag string, and
-// the args, each section null-terminated and zero-padded to a 4-byte boundary.
-// Built into a heap vector so an over-long string arg can never overflow a
-// stack buffer (replay is occasional, between songs).
-
-namespace {
-
-void oscAppendString(std::vector<uint8_t> &b, const char *s) {
-  for (const char *p = s; *p; ++p) b.push_back(static_cast<uint8_t>(*p));
-  b.push_back(0);
-  while (b.size() % 4 != 0) b.push_back(0);
-}
-
-void oscAppendU32(std::vector<uint8_t> &b, uint32_t v) {
-  b.push_back((v >> 24) & 0xFF);  // OSC is big-endian
-  b.push_back((v >> 16) & 0xFF);
-  b.push_back((v >> 8) & 0xFF);
-  b.push_back(v & 0xFF);
-}
-
-}  // namespace
-
-// Encode + send one OSC event over UDP. Best-effort: silently no-ops when WiFi
-// is down or the target/address is missing, so a mixer event in a scene never
-// blocks the BLE-MIDI replay of the same scene.
-void sendOsc(const scenes::Event &ev) {
-  if (!wifiReady) return;
-  if (ev.oscAddr.isEmpty() || ev.oscHost.isEmpty()) return;
-
-  std::vector<uint8_t> buf;
-  oscAppendString(buf, ev.oscAddr.c_str());
-
-  String tags = ",";
-  for (const scenes::OscArg &a : ev.oscArgs) tags += a.tag;
-  oscAppendString(buf, tags.c_str());
-
-  for (const scenes::OscArg &a : ev.oscArgs) {
-    switch (a.tag) {
-      case 'f': {
-        uint32_t bits;
-        memcpy(&bits, &a.f, sizeof(bits));
-        oscAppendU32(buf, bits);
-        break;
-      }
-      case 's':
-        oscAppendString(buf, a.s.c_str());
-        break;
-      case 'i':
-      default:
-        oscAppendU32(buf, static_cast<uint32_t>(a.i));
-        break;
-    }
-  }
-
-  if (oscUdp.beginPacket(ev.oscHost.c_str(), ev.oscPort) != 1) {
-    Serial.print("osc: cannot resolve ");
-    Serial.println(ev.oscHost);
-    return;
-  }
-  oscUdp.write(buf.data(), buf.size());
-  oscUdp.endPacket();
-
-  Serial.print("osc: ");
-  Serial.print(ev.oscAddr);
-  Serial.print(" -> ");
-  Serial.print(ev.oscHost);
-  Serial.print(":");
-  Serial.println(ev.oscPort);
-}
-
-// Move the cursor to a scene (clamped) and replay it. Triggered by the foot
-// (SW0/SW1) and by inbound MIDI from AUM; runs in the MIDI task.
-void selectScene(int index) {
-  const int n = sceneStore.count();
-  if (n == 0) return;
-  currentScene = constrain(index, 0, n - 1);
-  updateSceneNumber();
-  const scenes::Scene &scene = *sceneStore.at(currentScene);
-  if (!isConnected) return;
-  Serial.print("scene: replay ");
-  Serial.println(scene.name);
-  replayScene(scene);
-}
-
-// Call with the scenes locked, after the store or the cursor changed.
-void updateSceneNumber() {
-  currentScene = constrain(currentScene, 0, max<int>(sceneStore.count(), 1) - 1);
-  sceneNumber = sceneStore.empty() ? 0 : sceneStore.displayDigit(currentScene);
-}
-
-// Draws a picture when it is another one than before. A number has its corner lit
-// on channel 1 (legacy).
+// Draws a picture when it is another one than before.
 void show(Picture picture) {
   static Picture shown{Picture::Letter, 0};
   if (picture == shown) return;
   shown = picture;
+
   switch (picture.kind) {
-    case Picture::Smile: drawBitmap(smile_bmp); break;
-    case Picture::Frown: drawBitmap(frown_bmp); break;
-    case Picture::Letter:
-      matrix.clear();
-      matrix.drawChar(1, 1, picture.value, 1, 0, 1);
-      matrix.writeDisplay();
-      break;
-    case Picture::Number:
-      matrix.clear();
-      // The font starts at (1,1) and leaves the corner free.
-      matrix.drawChar(1, 1, picture.value > 0 ? '0' + picture.value : '-', 1, 0, 1);
-      if (transportChannel == transport::channel(true)) matrix.drawPixel(0, 0, LED_ON);
-      matrix.writeDisplay();
-      break;
+    case Picture::Smile: return drawBitmap(smile_bmp);
+    case Picture::Wink: return drawBitmap(wink_bmp);
+    case Picture::Heart: return drawBitmap(heart_bmp);
+    case Picture::Frown: return drawBitmap(frown_bmp);
+    case Picture::Letter: return drawChar(picture.value);
+    case Picture::Number: break;
   }
+  if (picture.value < 10) return drawChar(picture.value > 0 ? '0' + picture.value : '-');
+  uint8_t rows[8];
+  twoDigits(picture.value, rows);
+  drawBitmap(rows);
 }
 
 void drawBitmap(const uint8_t *rows) {
   matrix.clear();
   matrix.drawBitmap(0, 0, rows, 8, 8, LED_ON);
+  matrix.writeDisplay();
+}
+
+void drawChar(char c) {
+  matrix.clear();
+  matrix.drawChar(1, 1, c, 1, 0, 1);
   matrix.writeDisplay();
 }

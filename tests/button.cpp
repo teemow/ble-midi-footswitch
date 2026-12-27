@@ -39,16 +39,10 @@ void bounces() {
   assert(presses == 1 && !button.down());
 }
 
-// Held while switching on it counts as one press, unless it meant something else.
+// Held while switching on it counts as one press.
 void heldAtTheStart() {
   Button button;
   assert(hold(button, true, 0, 1000) == 1);
-
-  Button other;
-  other.ignore();
-  assert(hold(other, true, 0, 1000) == 0 && other.down());
-  assert(hold(other, false, 1000, 50) == 0 && !other.down());
-  assert(hold(other, true, 1050, 50) == 1);
 }
 
 // millis() wraps after about 49 days.
