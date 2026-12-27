@@ -31,8 +31,8 @@ always. Nothing is sent on release.
 - **Keep is a hold of SW3**, because its press sends Stop/Rewind, which only
   rewinds a stopped transport. SW4's Toggle Play would start playback.
   A hold also guards keep against a stray tap.
-- **85, 86 and 87 are undefined in MIDI 1.0,** and a roadie session with
-  `threefoot: true` maps them to nothing. Keep them out of AUM's MIDI Control.
+- **85, 86 and 87 are undefined in MIDI 1.0,** and a roadie session maps them
+  to nothing. Keep them out of AUM's MIDI Control.
 - **A recording host** (roadie's Play Along) maps CC 85 to the next section,
   CC 86 to the previous, CC 60 to redo, CC 63 to record or stop and CC 87 to
   keep. It ignores CC 61 and CC 62.
@@ -91,9 +91,10 @@ press, and every project hears the one it listens on, in a set or not. A project
 that maps the same switch on two of these channels gets it twice.
 
 CC 85, 86 and 87 are for roadie alone and go out on 14, the channel its songs
-listen on. A song roadie wrote without `threefoot: true` uses 14 for its
-plugins' parameters: have roadie write it with that, rather than connecting the
-pedal to its MIDI Control by hand.
+listen on: every song roadie writes keeps 14 for the pedal. A song written by a
+roadie before release 37 may use it for its plugins' parameters: have roadie load
+it once, which writes it anew, rather than connecting the pedal to its MIDI
+Control by hand.
 
 ## Build (PlatformIO)
 
