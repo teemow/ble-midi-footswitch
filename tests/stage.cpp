@@ -17,7 +17,7 @@ Bytes message(std::initializer_list<uint8_t> body) {
 }
 
 // As the pedal takes it: through the reader, byte by byte.
-Why send(Stage &pedal, const Bytes &m, uint32_t now = 0) {
+Why send(Stage &pedal, const Bytes &m, uint64_t now = 0) {
   static stage::Reader reader;
   Why why = stage::Nothing;
   for (uint8_t byte : m) {
@@ -26,9 +26,9 @@ Why send(Stage &pedal, const Bytes &m, uint32_t now = 0) {
   return why;
 }
 
-Bytes state(const Stage &pedal, Why why) {
+Bytes state(const Stage &pedal, Why why, uint64_t now = 0) {
   stage::State out;
-  pedal.state(why, out);
+  pedal.state(why, now, out);
   return Bytes(out, out + sizeof out);
 }
 
@@ -57,7 +57,7 @@ void fresh() {
   assert(pedal.number() == 0 && pedal.place() == stage::kNone);
   assert(!pedal.step(1, true, 0) && !pedal.step(-1, true, 0));
   assert(send(pedal, message({0x04})) == stage::Asked);
-  assert(state(pedal, stage::Asked) == message({0x41, 1, 0, 0, 0, 0x7F, 0}));
+  assert(state(pedal, stage::Asked) == message({0x41, 2, 0, 0, 0, 0x7F, 0, 0x7F, 0x7F}));
 }
 
 // Back and forth through five songs, a hold too many at both ends.
@@ -104,7 +104,7 @@ void notConnected() {
 
 void toldByTheHost() {
   Stage pedal = withSet(5, 2);
-  assert(state(pedal, stage::Told) == message({0x41, 1, 0, 1, 5, 2, 4}));
+  assert(state(pedal, stage::Told) == message({0x41, 2, 0, 1, 5, 2, 4, 0x7F, 0x7F}));
 
   // No song of the set, said as 7F or as a place the set doesn't have.
   for (uint8_t place : {0x7F, 5}) {
@@ -118,6 +118,41 @@ void toldByTheHost() {
   assert(send(pedal, message({0x05, 2})) == stage::Nothing);
   assert(send(pedal, message({0x05, 2, 2})) == stage::Nothing);
   assert(pedal.place() == stage::kNone);
+}
+
+// How long ago the foot opened a song: only its steps count.
+void ago() {
+  Stage pedal = withSet(5, 2);
+  const auto says = [&](uint64_t now, uint8_t high, uint8_t low) {
+    const Bytes s = state(pedal, stage::Asked, now);
+    return s[11] == high && s[12] == low;
+  };
+  assert(says(100000, 0x7F, 0x7F));
+  assert(pedal.step(1, true, 100000));
+  assert(state(pedal, stage::ByFoot, 100000) == message({0x41, 2, 0, 1, 5, 3, 1, 0, 0}));
+  assert(says(100999, 0, 0) && says(101000, 0, 1) && says(100000 + 300 * 1000, 2, 44));
+
+  // Neither a hold that leads nowhere, nor the host, nor a new set.
+  assert(!pedal.step(1, true, 110000) && says(110000, 0, 10));
+  assert(send(pedal, message({0x05, 1, 1}), 120000) == stage::Told && says(120000, 0, 20));
+  assert(sendSet(pedal, 2, 3) == stage::SetTaken && says(130000, 0, 30));
+
+  // It ends at 16382, and stays there when millis() starts over.
+  assert(says(100000 + 16381 * 1000, 0x7F, 0x7D) && says(100000 + 16382 * 1000, 0x7F, 0x7E));
+  assert(says(100000 + 16383 * 1000, 0x7F, 0x7E));
+  assert(says(100000 + (1ull << 32) + 3000, 0x7F, 0x7E));
+
+  // Switched off and on: the time is gone, the place is not.
+  assert(send(pedal, message({0x05, 1, 0}), 130000) == stage::Told);
+  Stage again;
+  again.restore(pedal.set(), pedal.set().size(), pedal.place());
+  assert(state(again, stage::Asked, 5000) == message({0x41, 2, 0, 2, 3, 1, 0, 0x7F, 0x7F}));
+
+  // A step just before millis() starts over.
+  const uint64_t over = 1ull << 32;
+  assert(again.step(1, true, over - 1000));
+  assert(state(again, stage::Asked, over + 4000) == message({0x41, 2, 0, 2, 3, 2, 0, 0, 5}));
+  assert(!again.step(-1, true, over + 13999) && again.step(-1, true, over + 14000));
 }
 
 // The order of the set was changed while its song is on: a new set, and the
@@ -145,14 +180,14 @@ void sets() {
   // Another one: no song is on.
   pedal = withSet(5, 2);
   assert(sendSet(pedal, 2, 99) == stage::SetTaken);
-  assert(state(pedal, stage::SetTaken) == message({0x41, 1, 0, 2, 99, 0x7F, 2}));
+  assert(state(pedal, stage::SetTaken) == message({0x41, 2, 0, 2, 99, 0x7F, 2, 0x7F, 0x7F}));
   send(pedal, message({0x05, 98, 1}));
   assert(pedal.number() == 99 && pedal.set().songs[98].program == 108);
 
   // The high byte of the id counts too, and an empty set is one.
   assert(send(pedal, message({0x01, 1, 2, 0})) == stage::Nothing);
   assert(send(pedal, message({0x03, 0})) == stage::SetTaken);
-  assert(state(pedal, stage::SetTaken) == message({0x41, 1, 1, 2, 0, 0x7F, 2}));
+  assert(state(pedal, stage::SetTaken) == message({0x41, 2, 1, 2, 0, 0x7F, 2, 0x7F, 0x7F}));
 
   // Numbers stay as on the iPad when a song is left out, and a song that
   // stands there twice is two places. The order of the places doesn't matter.
@@ -173,7 +208,7 @@ void refused() {
     Why why = stage::Nothing;
     for (const Bytes &m : messages) why = send(pedal, m);
     assert(why == stage::SetRefused);
-    assert(state(pedal, why) == message({0x41, 1, 0, 1, 5, 2, 3}));
+    assert(state(pedal, why) == message({0x41, 2, 0, 1, 5, 2, 3, 0x7F, 0x7F}));
     assert(pedal.set().songs[4].program == 14);
   };
   const Bytes begin = message({0x01, 0, 9, 2});
@@ -259,6 +294,7 @@ int main() {
   whileLoading();
   notConnected();
   toldByTheHost();
+  ago();
   placed();
   sets();
   refused();

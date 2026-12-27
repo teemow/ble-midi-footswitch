@@ -9,6 +9,9 @@
 
 // The set the pedal holds, the place it is at, and the messages that bring both
 // (README, "The set over MIDI").
+//
+// Times are in ms since the pedal was switched on, in 64 bits: millis() starts
+// over after 49 days, and a song from then would look new.
 namespace stage {
 
 constexpr uint8_t kMaxSongs = 99;
@@ -35,8 +38,12 @@ struct Set {
 
 enum Why : uint8_t { Asked = 0, ByFoot = 1, SetTaken = 2, SetRefused = 3, Told = 4, Nothing = 0xFF };
 
-constexpr size_t kStateSize = 12;
+constexpr size_t kStateSize = 14;
 using State = uint8_t[kStateSize];
+
+// How long ago the foot opened a song, in the state's two times 7 bits.
+constexpr uint16_t kNotYet = 0x3FFF;
+constexpr uint16_t kMaxSeconds = kNotYet - 1;
 
 class Stage {
  public:
@@ -56,19 +63,21 @@ class Stage {
   // One song on (1) or back (-1). Returns the song to open, or nullptr where
   // there is nothing: at the ends of the set, with no song on, while AUM still
   // loads the last one, and while no host is connected.
-  const Song *step(int by, bool connected, uint32_t now) {
+  const Song *step(int by, bool connected, uint64_t now) {
     const int to = place_ + by;
     if (!connected || place_ == kNone || to < 0 || to >= set_.count || loading_.running(now)) {
       return nullptr;
     }
     place_ = to;
     loading_.start(now, kLoadingMs);
+    hasStepped_ = true;
+    steppedAt_ = now;
     return &set_.songs[to];
   }
 
   // Takes a message from F0 to F7. Returns why it wants state() for an answer,
   // or Nothing.
-  Why receive(const uint8_t *message, size_t size, uint32_t now) {
+  Why receive(const uint8_t *message, size_t size, uint64_t now) {
     if (size < 6 || message[0] != 0xF0 || message[1] != 0x7D || message[2] != 0x54 ||
         message[3] != 0x46 || message[size - 1] != 0xF7) {
       return Nothing;
@@ -96,14 +105,21 @@ class Stage {
     }
   }
 
-  void state(Why why, State &out) const {
-    const State message = {0xF0, 0x7D, 0x54, 0x46, 0x41, 1, set_.idHigh, set_.idLow,
-                           set_.count, place_, why, 0xF7};
+  void state(Why why, uint64_t now, State &out) const {
+    const uint16_t ago = secondsSinceStep(now);
+    const State message = {0xF0, 0x7D, 0x54, 0x46, 0x41, 2, set_.idHigh, set_.idLow, set_.count,
+                           place_, why, uint8_t(ago >> 7), uint8_t(ago & 0x7F), 0xF7};
     for (size_t i = 0; i < kStateSize; i++) out[i] = message[i];
   }
 
  private:
   void goTo(uint8_t place) { place_ = place < set_.count ? place : kNone; }
+
+  uint16_t secondsSinceStep(uint64_t now) const {
+    if (!hasStepped_) return kNotYet;
+    const uint64_t seconds = (now - steppedAt_) / 1000;
+    return seconds < kMaxSeconds ? seconds : kMaxSeconds;
+  }
 
   void begin(const uint8_t *arg) {
     incoming_ = Set{};
@@ -138,6 +154,8 @@ class Stage {
   Set set_{};
   uint8_t place_ = kNone;
   Countdown loading_;
+  bool hasStepped_ = false;
+  uint64_t steppedAt_ = 0;
 
   Set incoming_{};
   std::bitset<kMaxSongs> came_;

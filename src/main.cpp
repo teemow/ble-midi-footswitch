@@ -11,6 +11,7 @@
 #include <WiFi.h>
 #include <WiFiMulti.h>
 #include <atomic>
+#include <esp_timer.h>
 #include <mutex>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
@@ -329,9 +330,12 @@ void restore() {
   prefs.end();
 }
 
+// millis() in 64 bits, for the stage.
+uint64_t uptime() { return esp_timer_get_time() / 1000; }
+
 void answer(stage::Why why) {
   stage::State message;
-  pedal.state(why, message);
+  pedal.state(why, uptime(), message);
   MIDI.sendSysEx(sizeof message, message, true /* with F0 and F7 */);
 }
 
@@ -346,7 +350,7 @@ void held(int sw, bool connected, uint32_t now) {
 
   // Not the loop's now: a song the host opened since then would count as long
   // loaded.
-  const stage::Song *song = pedal.step(sw == 0 ? 1 : -1, connected, millis());
+  const stage::Song *song = pedal.step(sw == 0 ? 1 : -1, connected, uptime());
   if (song == nullptr) {
     screen.flash({Picture::Number, 0}, now, 500);
     return;
@@ -364,7 +368,7 @@ void readMidi(void *) {
     while (BLEMIDI.available()) {
       if (!reader.add(BLEMIDI.read())) continue;
       std::lock_guard<std::mutex> lock(stageMux);
-      const stage::Why why = pedal.receive(reader.message(), reader.size(), millis());
+      const stage::Why why = pedal.receive(reader.message(), reader.size(), uptime());
       if (why == stage::Nothing) continue;
       answer(why);
       if (why == stage::SetTaken || why == stage::Told) save();

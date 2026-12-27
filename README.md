@@ -71,13 +71,16 @@ message fits a Bluetooth packet of the smallest size.
 
 | From the pedal | |
 |---|---|
-| `41` version id-high id-low count place why | The state, after each `03`, `04` and `05` and after each song change by foot. The version is 1. The place is `7F` while no song is on. Why: 0 asked, 1 by foot, 2 set taken, 3 set refused, 4 told by the iPad. |
+| `41` version id-high id-low count place why ago-high ago-low | The state, after each `03`, `04` and `05` and after each song change by foot. The version is 2. The place is `7F` while no song is on. Why: 0 asked, 1 by foot, 2 set taken, 3 set refused, 4 told by the iPad. Ago: the whole seconds since the foot last opened a song, up to 16382, which also stands for all that is longer; 16383 (`7F 7F`) when it has opened none since the pedal was switched on. |
 
 - A set counts only if every place came and the check fits. Else the pedal
   refuses it and keeps the one it has.
 - A set with the id the pedal already has keeps the place; any other begins with
   no song on. So a set that was changed gets a new id, and the host then says
   with `05` where its song is now.
+- Only a step of the foot counts for ago, not a `05`. So a host that was away
+  can tell which came later, the foot or a finger on the iPad, and puts the
+  other one right.
 - A host sends the messages back to back, without pauses: Bluetooth's flow
   control holds it back while the pedal is busy. After `03` it waits for the
   answer; with 3, or with none within two seconds, it sends the set again from
@@ -119,8 +122,10 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
   captive portal (AP `THREE`), then pick your network.
 - On WiFi, `GET /` shows links, set and place, and `GET /ble` the
   recent link events, what the host read and [the starts](#starts).
-  `read 0x0` is the MIDI value: a host reads it when it takes the pedal for
-  MIDI. A connected link alone doesn't say that.
+  iPadOS reads the maker and the model within about a second of connecting.
+  Whether the host uses the pedal for MIDI this page can't show, also with the
+  link connected and encrypted: look at the host's own MIDI devices, in AUM at
+  its MIDI routing.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
 - The captive-portal and OTA passwords and the known WiFi networks are kept
   out of this repo and out of files: the build reads them from environment
