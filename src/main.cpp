@@ -24,6 +24,7 @@
 
 #include "button.h"
 #include "digits.h"
+#include "greeting.h"
 #include "screen.h"
 #include "stage.h"
 #include "transport.h"
@@ -109,6 +110,7 @@ transport::Hold holds[6];
 // Only setup() and then loop() draw and light: a picture or an LED runs on a
 // Countdown, and nothing waits for it.
 Screen screen;
+Greeting greeting;
 Countdown lights[6];
 
 // 8x8 led matrix. The data/clock pins (D7=GPIO23, D5=GPIO18) are provided as
@@ -119,9 +121,27 @@ Countdown lights[6];
 MLED matrix(7);
 
 static const uint8_t PROGMEM
+  heart_bmp[] =
+  { B00000000,
+    B01100110,
+    B10011001,
+    B10000001,
+    B01000010,
+    B00100100,
+    B00011000,
+    B00000000 },
   smile_bmp[] =
   { B00000000,
     B01100110,
+    B01100110,
+    B00000000,
+    B00000000,
+    B01000010,
+    B00111100,
+    B00000000 },
+  wink_bmp[] =
+  { B00000000,
+    B01100000,
     B01100110,
     B00000000,
     B00000000,
@@ -140,6 +160,7 @@ static const uint8_t PROGMEM
 
 // Forward declarations
 void drawBitmap(const uint8_t *rows);
+void drawChar(char c);
 void show(Picture picture);
 void press(int sw, bool connected, uint32_t now);
 void held(int sw, bool connected, uint32_t now);
@@ -175,8 +196,8 @@ void setup() {
   starts::count();
   Serial.print(starts::report());
 
-  // The greeting stands while the pedal starts, and nothing waits for it.
-  drawBitmap(smile_bmp);
+  // Nothing left over from before a restart.
+  show({Picture::Letter, ' '});
 
   // initialize button pins
   for (int i = 0; i < 6; i++) {
@@ -230,6 +251,7 @@ void setup() {
   } else {
     xTaskCreatePinnedToCore(joinWiFi, "WIFI", 8192, NULL, 1, NULL, 1);
   }
+  greeting.start(millis());
 }
 
 void loop() {
@@ -250,15 +272,19 @@ void loop() {
     if (holds[i].due(buttons[i].down(), now)) held(i, connected, now);
   }
 
-  for (int i = 0; i < 6; i++) digitalWrite(led_pins[i], lights[i].running(now));
+  const bool greets = greeting.running(now);
+  for (int i = 0; i < 6; i++) {
+    digitalWrite(led_pins[i], lights[i].running(now) || (greets && greeting.led(now) == i));
+  }
   stageMux.lock();
   const uint8_t number = pedal.number();
   stageMux.unlock();
-  show(screen.at(now, connected, number));
+  show(greets ? greeting.picture(now) : screen.at(now, connected, number));
 }
 
 // Every switch sends its CC when pressed, whatever a hold adds.
 void press(int sw, bool connected, uint32_t now) {
+  greeting.end();
   holds[sw].press(now);
   if (!connected) {
     for (Countdown &light : lights) light.start(now, 100);
@@ -269,7 +295,7 @@ void press(int sw, bool connected, uint32_t now) {
   transport::press(MIDI, sw);
 }
 
-// The blue LEDs when a host connects, the red ones when it is gone.
+// A smile and the blue LEDs when a host connects, the red ones when it is gone.
 void showConnection(bool connected, uint32_t now) {
   static bool shown = false;
   if (connected == shown) return;
@@ -278,6 +304,7 @@ void showConnection(bool connected, uint32_t now) {
   const int pair = connected ? 4 : 0;
   lights[pair].start(now, 250);
   lights[pair + 1].start(now, 250);
+  if (connected) screen.flash({Picture::Smile, 0}, now, 1000);
 }
 
 // --- The set ----------------------------------------------------------------
@@ -475,25 +502,28 @@ void show(Picture picture) {
   if (picture == shown) return;
   shown = picture;
 
-  matrix.clear();
-  if (picture.kind == Picture::Frown) {
-    matrix.drawBitmap(0, 0, frown_bmp, 8, 8, LED_ON);
-  } else if (picture.kind == Picture::Letter) {
-    matrix.drawChar(1, 1, picture.value, 1, 0, 1);
-  } else {
-    if (picture.value >= 10) {
-      uint8_t rows[8];
-      twoDigits(picture.value, rows);
-      matrix.drawBitmap(0, 0, rows, 8, 8, LED_ON);
-    } else {
-      matrix.drawChar(1, 1, picture.value > 0 ? '0' + picture.value : '-', 1, 0, 1);
-    }
+  switch (picture.kind) {
+    case Picture::Smile: return drawBitmap(smile_bmp);
+    case Picture::Wink: return drawBitmap(wink_bmp);
+    case Picture::Heart: return drawBitmap(heart_bmp);
+    case Picture::Frown: return drawBitmap(frown_bmp);
+    case Picture::Letter: return drawChar(picture.value);
+    case Picture::Number: break;
   }
-  matrix.writeDisplay();
+  if (picture.value < 10) return drawChar(picture.value > 0 ? '0' + picture.value : '-');
+  uint8_t rows[8];
+  twoDigits(picture.value, rows);
+  drawBitmap(rows);
 }
 
 void drawBitmap(const uint8_t *rows) {
   matrix.clear();
   matrix.drawBitmap(0, 0, rows, 8, 8, LED_ON);
+  matrix.writeDisplay();
+}
+
+void drawChar(char c) {
+  matrix.clear();
+  matrix.drawChar(1, 1, c, 1, 0, 1);
   matrix.writeDisplay();
 }

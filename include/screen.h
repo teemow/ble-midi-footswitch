@@ -6,7 +6,7 @@
 
 // What the 8x8 matrix shows.
 struct Picture {
-  enum Kind : uint8_t { Number, Letter, Frown };
+  enum Kind : uint8_t { Number, Letter, Smile, Wink, Heart, Frown };
   Kind kind;
   uint8_t value;  // Number: 1 to 99, 0 is the dash. Letter: the character.
 

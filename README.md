@@ -44,13 +44,16 @@ always. Nothing is sent on release.
 | a number | the song that is on, all the time; from 10 on in two narrow digits |
 | a dash | no song of the set is on: open one on the iPad. For half a second: a hold that leads nowhere |
 | a sad face | no host is connected, for as long as that is so |
+| a smile, for a second | a host has just connected |
 
 Connected means that what the pedal sends arrives: the host has subscribed to
 its MIDI over an encrypted link.
 
-Switched on, the pedal smiles while it starts, and its switches work from then
-on. The sad face follows until the host is back, then the place it had. It sends
-nothing by itself. The set and the place are kept over power-offs and updates.
+Switched on, the pedal says hello: its LEDs light up one after the other, then a
+smile, a wink and a heart. Nothing waits for that, the switches work meanwhile,
+and a press ends it. The sad face follows until the host is back, then the place
+it had. It sends nothing by itself. The set and the place are kept over
+power-offs and updates.
 
 ## The set over MIDI
 
