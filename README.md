@@ -1,63 +1,95 @@
 # ble-midi-footswitch
 
-An ESP32 (Wemos Lolin32) based BLE-MIDI footswitch controller (codename "three").
+An ESP32 (Wemos Lolin32) based BLE-MIDI footswitch, the ThreeFoot (codename
+"three"). On stage it takes AUM from song to song by itself:
+[stagebox](https://github.com/teemow/stagebox) gives it the set once, the pedal
+keeps it, and a held switch opens the next or the previous song. Nothing else
+has to run for that, neither an app nor a server.
 
-It is becoming a **standalone scene player**: scenes for songs are authored on a
-laptop with [mcp-midi-controller](https://github.com/teemow/mcp-midi-controller)
-and pushed into the device, which then replays them live (no laptop in the loop)
-to the rig over BLE-MIDI and to a mixer over WiFi/OSC. See
-[`docs/roadmap.md`](docs/roadmap.md) for the plan.
+## Switches
 
-## AUM transport
+A press sends its CC, value 127, on [its channels](#channels), at once and
+always. Nothing is sent on release.
 
-SW2–SW5 send one CC each (60–63, value 127) on channel 14 by default.
-Only these four switches change. Scene events and incoming triggers retain
-their saved channels.
-
-### Switch messages
-
-Every message is a CC, value 127, on the transport channel (14, or 1 in
-legacy mode), sent once on press. Nothing is sent on release.
-
-| Switch | Press | Held 800 ms |
+| Switch | Press | Held 0.8 s, once, after the press's own CC |
 |---|---|---|
-| SW0 upper red | replays the next stored scene; with an empty store, CC 85 (next) | — |
-| SW1 lower red | replays the previous stored scene; with an empty store, CC 86 (previous) | — |
+| SW0 upper red | CC 85 (next) | opens the next song of the set |
+| SW1 lower red | CC 86 (previous) | opens the previous song |
 | SW2 | CC 60 | — |
-| SW3 | CC 61 | CC 87 (keep), once, after the press's CC 61; the matrix shows `K` |
+| SW3 | CC 61 | CC 87 (keep); the matrix shows `K` |
 | SW4 | CC 62 | — |
 | SW5 | CC 63 | — |
 
-- **Transport stays as it was.** A hold never delays, repeats or releases
-  CC 60–63, so a host that maps them sees no change.
+- **A song opens** by its Program Change, on its own channel, both from the
+  set. When a hold counts, the number changes and the switch lights up: lift
+  the foot.
+- **A hold leads nowhere** at the ends of the set, before a first song is on,
+  and for 15 s after a song change, by foot or by finger: AUM drops a Program
+  Change while it loads. Nothing is sent then and the place stays.
+- **Not connected,** nothing is sent, the place stays, and a press lights all
+  LEDs.
 - **Keep is a hold of SW3**, because its press sends Stop/Rewind, which only
   rewinds a stopped transport. SW4's Toggle Play would start playback.
   A hold also guards keep against a stray tap.
-- **85, 86 and 87 are undefined in MIDI 1.0** and mapped by nothing on
-  channel 14 in a roadie session with `threefoot: true`. Keep them out of
-  AUM's MIDI Control.
-- **A recording host** (roadie's Play Along) runs with an empty scene store
-  and maps CC 85 to the next section, CC 86 to the previous, CC 60 to redo,
-  CC 63 to record or stop and CC 87 to keep. It ignores CC 61 and CC 62.
+- **85, 86 and 87 are undefined in MIDI 1.0,** and a roadie session with
+  `threefoot: true` maps them to nothing. Keep them out of AUM's MIDI Control.
+- **A recording host** (roadie's Play Along) maps CC 85 to the next section,
+  CC 86 to the previous, CC 60 to redo, CC 63 to record or stop and CC 87 to
+  keep. It ignores CC 61 and CC 62.
 
-**Deploy [roadie #866](https://github.com/teemow/roadie/pull/866) first.**
-Reload generated ThreeFoot songs to refresh their transport mappings, then
-update the pedal from the iOS bonding branch with provisioning in place.
-Earlier roadie projects can map channel 14 to plugin parameters. Keep the
-pedal disconnected during the transition.
+## Display
 
-**For a hand-built project mapped to channel 1**, hold SW1 (lower red) from
-the wink through the heart during startup. Release it when the matrix shows
-`L`. A dot at the top left of each scene digit or dash marks channel 1.
-The startup press is consumed. Every reset, including an OTA update,
-watchdog restart or brownout, defaults to channel 14 unless SW1 is held
-again. Normal startup shows `14`. The serial monitor and HTTP status page
-also show the channel. The pedal sends on one channel at a time.
+| Shows | Means |
+|---|---|
+| a number | the song that is on, all the time; from 10 on in two narrow digits |
+| a dash | no song of the set is on: open one on the iPad. For half a second: a hold that leads nowhere |
+| a sad face | no host is connected, for as long as that is so |
 
-To migrate a personal project, save a copy in AUM and change only the
-ThreeFoot transport mappings to channel 14. Keep each CC and action, check
-for conflicting parameter mappings, and verify each switch with playback
-stopped before using the copy live. roadie leaves personal projects alone.
+Connected means that what the pedal sends arrives: the host has subscribed to
+its MIDI over an encrypted link.
+
+Switched on, the pedal smiles while it starts, and its switches work from then
+on. The sad face follows until the host is back, then the place it had. It sends
+nothing by itself. The set and the place are kept over power-offs and updates.
+
+## The set over MIDI
+
+SysEx messages to and from the pedal's Bluetooth MIDI port: `F0 7D 54 46`, a
+command, its bytes, `F7`. All bytes in between are 7 bits, in hex here. Each
+message fits a Bluetooth packet of the smallest size.
+
+| To the pedal | |
+|---|---|
+| `01` id-high id-low count | A set begins: its id and how many places it has, up to 99. |
+| `02` index channel program number | One place, counted from 0: the Program Change that opens its song (channel 0 to 15, program 0 to 127) and the number to show, 1 to 99. |
+| `03` check | The set is complete. The check is the XOR of all bytes after the command in all `02` messages. |
+| `04` | Asks for the state. |
+| `05` index | A finger opened this place on the iPad; `7F`, or a place the set doesn't have: a song that isn't in it. The pedal goes there, waits its 15 s and sends nothing to AUM. |
+
+| From the pedal | |
+|---|---|
+| `41` version id-high id-low count place why | The state, after each `03`, `04` and `05` and after each song change by foot. The version is 1. The place is `7F` while no song is on. Why: 0 asked, 1 by foot, 2 set taken, 3 set refused, 4 told by the iPad. |
+
+- A set counts only if every place came and the check fits. Else the pedal
+  refuses it and keeps the one it has.
+- A set with the id the pedal already has keeps the place; any other begins with
+  no song on.
+- A host sends the messages back to back, without pauses: Bluetooth's flow
+  control holds it back while the pedal is busy. After `03` it waits for the
+  answer; with 3, or with none within two seconds, it sends the set again from
+  `01`.
+
+## Channels
+
+A project in AUM hears the pedal on one channel, and which one differs from
+project to project. So CC 60 to 63 go out on channels 1, 14 and 16 with every
+press, and every project hears the one it listens on, in a set or not. A project
+that maps the same switch on two of these channels gets it twice.
+
+CC 85, 86 and 87 are for roadie alone and go out on 14, the channel its songs
+listen on. A song roadie wrote without `threefoot: true` uses 14 for its
+plugins' parameters: have roadie write it with that, rather than connecting the
+pedal to its MIDI Control by hand.
 
 ## Build (PlatformIO)
 
@@ -74,12 +106,14 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 
 ## WiFi / OTA
 
-- After its greeting the device joins a known WiFi network in the background;
-  the switches don't wait for it. Where there is none it gives up and runs
+- Once started, the device joins a known WiFi network in the background; the
+  switches don't wait for it. Where there is none it gives up and runs
   **BLE-only** until it is switched on again, and so it does when the network
   goes away later.
-- To set/change WiFi: **hold SW0 (bank-up) while powering on** to open the
+- To set/change WiFi: **hold SW0 (upper red) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
+- On WiFi, `GET /` shows links, set and place, and `GET /ble` the
+  recent link events and [the starts](#starts).
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
 - The captive-portal and OTA passwords and the known WiFi networks are kept
   out of this repo and out of files: the build reads them from environment

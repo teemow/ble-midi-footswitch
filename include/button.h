@@ -16,9 +16,6 @@ class Button {
   }
   bool down() const { return down_; }
 
-  // Down already, so that this press doesn't count.
-  void ignore() { pin_ = down_ = true; }
-
  private:
   static constexpr uint32_t kSteadyMs = 30;
   bool pin_ = false;

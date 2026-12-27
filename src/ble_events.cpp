@@ -2,6 +2,8 @@
 
 #include <NimBLEDevice.h>
 
+#include <atomic>
+
 #include "fw_version.h"
 #include "starts.h"
 
@@ -50,6 +52,10 @@ void record(uint8_t type, int value, uint16_t connHandle,
   portEXIT_CRITICAL(&mux);
 }
 
+// Of the one link there is: the pedal advertises only while it has none.
+std::atomic<bool> encrypted{false};
+std::atomic<bool> subscribed{false};
+
 int onGapEvent(ble_gap_event *event, void *) {
   switch (event->type) {
     case BLE_GAP_EVENT_CONNECT:
@@ -57,10 +63,12 @@ int onGapEvent(ble_gap_event *event, void *) {
              nullptr);
       break;
     case BLE_GAP_EVENT_DISCONNECT:
+      encrypted = subscribed = false;
       record(event->type, event->disconnect.reason, BLE_HS_CONN_HANDLE_NONE,
              &event->disconnect.conn);
       break;
     case BLE_GAP_EVENT_ENC_CHANGE:
+      encrypted = event->enc_change.status == 0;
       record(event->type, event->enc_change.status,
              event->enc_change.conn_handle, nullptr);
       break;
@@ -71,6 +79,11 @@ int onGapEvent(ble_gap_event *event, void *) {
       record(event->type, 0, event->identity_resolved.conn_handle, nullptr);
       break;
     case BLE_GAP_EVENT_SUBSCRIBE:
+      // Only MIDI notifies. A host subscribes to "service changed" as well, but
+      // for indications: no change here.
+      if (event->subscribe.prev_notify != event->subscribe.cur_notify) {
+        subscribed = event->subscribe.cur_notify;
+      }
       record(event->type, event->subscribe.cur_notify,
              event->subscribe.conn_handle, nullptr);
       break;
@@ -124,6 +137,8 @@ String seconds(uint32_t ms) {
 }  // namespace
 
 void begin() { NimBLEDevice::setCustomGapHandler(onGapEvent); }
+
+bool hostListens() { return encrypted && subscribed; }
 
 String report() {
   String out = "firmware: " FW_VERSION "\nuptime: " + seconds(millis()) +
