@@ -37,7 +37,7 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
   - **ArduinoOTA** (mDNS `three.local`, password-protected). Build/flash OTA with
     `pio run -e ota -t upload`.
 - **Verified end-to-end on hardware (2026-06-02):** USB flash + boot, BLE-MIDI
-  advertising as `ThreeFoot` (`30:AE:A4:05:B4:AE`), captive-portal WiFi
+  advertising as `ThreeFoot`, captive-portal WiFi
   provisioning, auto-reconnect with saved creds, `three.local` mDNS, and an
   **OTA flash + reboot + rejoin**. RAM ~18%, Flash ~89% of the default app slot.
 - **Legacy behaviour re-verified over a real BLE peer (2026-06-02):** the
@@ -52,11 +52,8 @@ the pedals + plugins), and talks to the **X32 directly over WiFi/OSC**.
     tracks 1↔2. Each action switch lights its own LED on press.
   - Verification path (no custom tooling): `bluetoothctl connect <mac>` →
     `aseqdump -p <client>:0`. Same ALSA-seq data plane the mcp server uses.
-- **OTA on this (multi-homed) dev host** needs two espota flags (already in the
-  `ota` env): `--host_ip=192.168.2.75` (so the ESP32 connects back to the right
-  interface, not WireGuard/docker) and `--host_port=3233` (pinned so the host
-  firewall can scope an allow rule). The matching nftables rule lives in
-  `demiurg/system/etc/nftables.conf` (TCP/3233 from `@trusted_v4`).
+- **OTA return port:** `--host_port=3233` in the `ota` env pins the port the
+  device fetches the image from, so a firewall can allow exactly that one.
 
 ### Phase 1 — Scene model + on-device store (IN PROGRESS)
 

@@ -1,9 +1,9 @@
 #include "ble_events.h"
 
 #include <NimBLEDevice.h>
-#include <esp_system.h>
 
 #include "fw_version.h"
+#include "starts.h"
 
 namespace bleevents {
 namespace {
@@ -114,20 +114,6 @@ String formatAddr(const ble_addr_t &addr) {
   return String(buf) + "/" + String(addr.type);
 }
 
-const char *resetName(esp_reset_reason_t reason) {
-  switch (reason) {
-    case ESP_RST_POWERON: return "power-on";
-    case ESP_RST_SW: return "software (OTA, restart)";
-    case ESP_RST_PANIC: return "panic";
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: return "watchdog";
-    case ESP_RST_BROWNOUT: return "brownout";
-    case ESP_RST_DEEPSLEEP: return "deep sleep";
-    default: return "other";
-  }
-}
-
 String seconds(uint32_t ms) {
   char buf[16];
   snprintf(buf, sizeof buf, "%lu.%03lu", (unsigned long)(ms / 1000),
@@ -140,10 +126,8 @@ String seconds(uint32_t ms) {
 void begin() { NimBLEDevice::setCustomGapHandler(onGapEvent); }
 
 String report() {
-  esp_reset_reason_t reset = esp_reset_reason();
   String out = "firmware: " FW_VERSION "\nuptime: " + seconds(millis()) +
-               " s, reset: " + resetName(reset) + " (" + String((int)reset) +
-               ")\n";
+               " s\n" + starts::report();
 
   int bonds = NimBLEDevice::getNumBonds();
   out += "bonds: " + String(bonds) + "\n";

@@ -74,8 +74,10 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
 
 ## WiFi / OTA
 
-- On boot the device makes a best-effort WiFi connect with saved credentials; if
-  that fails it runs **BLE-only** (the live path is never blocked).
+- After its greeting the device joins a known WiFi network in the background;
+  the switches don't wait for it. Where there is none it gives up and runs
+  **BLE-only** until it is switched on again, and so it does when the network
+  goes away later.
 - To set/change WiFi: **hold SW0 (bank-up) while powering on** to open the
   captive portal (AP `THREE`), then pick your network.
 - OTA is `ArduinoOTA`, advertised as `three.local`, password-protected.
@@ -85,6 +87,41 @@ the core-3.x line without migrating BLE-MIDI to the NimBLE 2.x API.
   `THREEFOOT_WIFI_NETWORKS`; see `scripts/secrets_from_env.py`). Set them for
   the one command, for example from a password manager. An upload without
   them is refused.
+- For an upload over WiFi the pedal fetches the image from your computer, on
+  TCP port 3233: a firewall there has to let it in.
+
+## Starts
+
+`GET /ble` on the pedal's address names why it started, and counts all its
+starts by reason, kept over power-offs and updates. `esp_reset_reason()` alone
+can't tell a slow start from a hang while playing; the raw code of core 0 can:
+
+| Reason | Raw code | What happened |
+|---|---|---|
+| 1 | 1 `POWERON_RESET` | switched on, the first try worked |
+| 7 | 16 `RTCWDT_RTC_RESET` | switched on, but a try hung before the firmware ran; the watchdog that guards the start reset the chip and the next try worked |
+| 7 | 9 `RTCWDT_SYS_RESET` | it hung on the way into a restart or while handling a crash |
+| 5, 6 | 12 `SW_CPU_RESET` | the running program hung with its interrupts off, or in Bluetooth or WiFi |
+| 4 | 12 `SW_CPU_RESET` | the running program crashed |
+| 3 | 12 `SW_CPU_RESET` | a restart it asked for, as after an update |
+| 9 | any | the supply voltage fell too low |
+
+Core 0 starts core 1, so core 1 mostly says 14 `EXT_CPU_RESET`.
+
+No watchdog guards the loop that reads the switches and draws. A hang there
+restarts nothing: the pedal stays frozen until it is switched off, and the start
+after it counts as a normal one.
+
+On chip revisions before v3.0 a first try can hang because the chip reads its
+flash before that is ready
+([erratum](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/esp32/reset-watchdog-reset-due-to-flash-startup-time.html));
+`GET /ble` names the revision. No update changes that: the chip's ROM does it,
+before anything from the flash runs. The ROM's own watchdog ends such a try
+after about a second. A try that takes nine got as far as the bootloader, which
+only a USB flash replaces; an update over the network writes the app alone.
+
+Don't hold SW2 while switching on: its pin then starts the chip's serial
+loader, and the pedal stays dark until it is switched off and on again.
 
 Material:
 
