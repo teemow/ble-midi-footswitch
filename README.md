@@ -145,7 +145,7 @@ can't tell a slow start from a hang while playing; the raw code of core 0 can:
 | Reason | Raw code | What happened |
 |---|---|---|
 | 1 | 1 `POWERON_RESET` | switched on, the first try worked |
-| 7 | 16 `RTCWDT_RTC_RESET` | switched on, but a try hung before the firmware ran; the watchdog that guards the start reset the chip and the next try worked |
+| 7 | 16 `RTCWDT_RTC_RESET` | switched on, and the watchdog that guards the start reset the chip once before the firmware ran. On chip revision v0.0 this is the normal power-on |
 | 7 | 9 `RTCWDT_SYS_RESET` | it hung on the way into a restart or while handling a crash |
 | 5, 6 | 12 `SW_CPU_RESET` | the running program hung with its interrupts off, or in Bluetooth or WiFi |
 | 4 | 12 `SW_CPU_RESET` | the running program crashed |
@@ -158,13 +158,18 @@ No watchdog guards the loop that reads the switches and draws. A hang there
 restarts nothing: the pedal stays frozen until it is switched off, and the start
 after it counts as a normal one.
 
-On chip revisions before v3.0 a first try can hang because the chip reads its
+A chip of revision v0.0 gets one watchdog reset when it is switched on and
+starts normally after it
+([erratum RES-3.1](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/esp32/reset-spurious-watchdog-reset.html)).
+On revisions before v3.0 a first try can also hang because the chip reads its
 flash before that is ready
-([erratum](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/esp32/reset-watchdog-reset-due-to-flash-startup-time.html));
-`GET /ble` names the revision. No update changes that: the chip's ROM does it,
-before anything from the flash runs. The ROM's own watchdog ends such a try
-after about a second. A try that takes nine got as far as the bootloader, which
-only a USB flash replaces; an update over the network writes the app alone.
+([erratum RES-3.8](https://docs.espressif.com/projects/esp-chip-errata/en/latest/esp32/03-errata-description/esp32/reset-watchdog-reset-due-to-flash-startup-time.html)).
+`GET /ble` names the revision, but can't tell the two apart: the reset clears
+the registers, and nothing of the firmware had run. No update changes either:
+the chip's ROM does it, before anything from the flash runs. The ROM's own
+watchdog ends such a try after about a second. A try that takes nine got as far
+as the bootloader, which only a USB flash replaces; an update over the network
+writes the app alone.
 
 Don't hold SW2 while switching on: its pin then starts the chip's serial
 loader, and the pedal stays dark until it is switched off and on again.
